@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="84" viewBox="0 0 400 84" role="img" aria-labelledby="wmem-t wmem-d">
+  <title id="wmem-t">Latest: Sleep &amp; Wake Fixed</title>
+  <desc id="wmem-d">2026-12-01: S0ix lid sleep; power button and lid wake restore desktop.</desc>
+  <style>
+    .wm-font { font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
+    @media (prefers-color-scheme: dark) {
+      .wm-card { fill: #11231d; stroke: #24473b; }
+      .wm-icon-bg, .wm-badge-bg { fill: #193b2f; }
+      .wm-badge-fg { fill: #7de8b2; }
+      .wm-title { fill: #e4f3ec; }
+      .wm-desc { fill: #95b8a9; }
+      .wm-meta { fill: #7ea393; }
+      .wm-accent-stroke { stroke: #5ce0a0; }
+      .wm-accent-fill { fill: #5ce0a0; }
+      .wm-pill-bg { fill: #163027; stroke: #2a5546; }
+      .wm-pill-fg { fill: #a7f0cb; }
+    }
+  </style>
+  <rect class="wm-card" x=".5" y=".5" width="399" height="83" rx="10" fill="#f3faf6" stroke="#cde6d8"/>
+  <g class="wm-font">
+    <rect class="wm-badge-bg" x="14" y="12" width="50" height="19" rx="5" fill="#dff2e7"/>
+    <text class="wm-badge-fg" x="39" y="25" text-anchor="middle" fill="#1b6540" font-size="11" font-weight="600">Latest</text>
+    <text class="wm-meta" x="72" y="25" fill="#5a7a6a" font-size="11" font-weight="400">2026-12-01</text>
+    <rect class="wm-pill-bg" x="276" y="12" width="110" height="19" rx="9.5" fill="#ffffff" stroke="#c4e1d1"/>
+    <circle class="wm-accent-fill" cx="287" cy="21.5" r="2.8" fill="#1f7a4c"/>
+    <text class="wm-pill-fg" x="296" y="25" fill="#1b6540" font-size="11" font-weight="500">S0ix · Wake OK</text>
+    <text class="wm-title" x="14" y="49" fill="#153728" font-size="14.5" font-weight="600">Sleep &amp; Wake Fixed</text>
+    <text class="wm-desc" x="14" y="69" fill="#476858" font-size="12.5" font-weight="400">S0ix lid sleep; power button &amp; lid restore desktop.</text>
+  </g>
+</svg>

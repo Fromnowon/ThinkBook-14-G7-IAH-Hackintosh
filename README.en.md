@@ -1,87 +1,112 @@
 <h1 align="center">ThinkBook 14 G7+ IAH</h1>
 
-<p align="center"><strong>macOS Tahoe 26.0 · Intel Core Ultra 9 285H · Arc 140T</strong></p>
+<p align="center"><sub><strong>macOS Tahoe 26.0</strong> · Core Ultra 9 285H · Arc 140T　|　<a href="README.md">简体中文</a> · <strong>English</strong></sub></p>
 
-<p align="center"><a href="README.md">简体中文</a>　/　<strong>English</strong></p>
-
-<p align="center">
-  <a href="#hardware-status">Hardware status</a> ·
-  <a href="#sleep-measurements">Sleep measurements</a> ·
-  <a href="#open-issues">Open issues</a> ·
-  <a href="#next-steps">Next steps</a> ·
-  <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Hardware discussion ↗</a>
+<p>
+  <picture>
+    <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.en.svg">
+    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest 2026-12-01: Sleep and wake fixed. Enters S0ix on lid close; power button and lid wake both restore the desktop after short sleep.">
+  </picture>
 </p>
 
-This ThinkBook runs a **hardware-accelerated 3072 × 1920 desktop at 120 Hz** on its internal panel and enters S0ix low-power idle. OpenCore 1.0.8 boots from an external USB drive, preserving the factory Windows 11 boot setup on the internal drive. Current work focuses on desktop frame pacing and overnight battery drain with peripherals detached.
+<p>
+  <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/tag/v0.1.0-21tk-25A354"><picture>
+    <source media="(max-width: 520px)" srcset="assets/release-mobile.en.svg">
+    <img src="assets/release.en.svg" width="100%" alt="Latest release: v0.1.0 Pre-release. Prebuilt 21TK kit with external USB boot setup, Arc 140T stack and rollback tool for Tahoe 26.0 (25A354).">
+  </picture></a>
+</p>
 
-**Prebuilt kit for the 21TK**　Download `ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip` from Releases. Run `Prepare-Windows.cmd` to generate the external-USB EFI, then run `Install.command` on Tahoe to install the prebuilt Arc 140T stack. [Download and checksum](https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/tag/v0.1.0-21tk-25A354) · [Install and recovery guide](release/START-HERE.md)
+<p align="center">
+  <picture>
+    <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
+    <img src="assets/compatibility-snake.svg" width="100%" alt="Daily usability matrix: 100-cell register pixel snake — 90% PASS, 7% WARN, 3% TODO.">
+  </picture>
+</p>
 
-**Tested configuration · 2026-12-01**<br>
-Model `21TK` · BIOS `R6CN24WW` · Tahoe build `25A354` · Tianma `TMA2061` internal eDP panel. All measurements below come from this machine.
+| Daily usability | Feature breakdown |
+| --- | --- |
+| 🟩 **90% Usable** | **Display & input**: Arc 140T drives the 3072 × 1920 @ 120 Hz panel with `B1` cross-reboot backlight persistence; Goodix `GXTP5100` (GPIO interrupts, anti-jump fix & `I2C0` LPSS D3 PM wake), internal keyboard, brightness keys & battery work.<br>**Network & audio**: I219-V v4 GbE (`en0`, `IOBuiltin=Yes`), BE200 Wi-Fi 7 (`en2` association & D3hot reconnect) + Bluetooth `v2.5.3`, `ALC257` (`SimpleHDA + AppleALC`), `UTBMap` (XHCI 11 + TXHC 2).<br>**Boot & sleep**: External USB OpenCore 1.0.8 defaults to Tahoe in `3s` while preserving factory Windows 11; boots with persistent `mode=3` S0ix suspend, and `ECWK + ThinkBookECWake v1.1.0` enables both power-button and lid wake. |
+| 🟥 **7% Known issues** | **Frame pacing**: Active window focus engages Tahoe `Liquid Glass` real-time blur alongside software cursor, dropping Dock/pointer smoothness (unfocusing restores `80–90 fps`).<br>**Standby drain**: Early overnight run with a USB hub averaged `~1.22%/h`; `11` PMC gating blockers remain to be trimmed. |
+| 🟨 **3% Unverified** | **Experimental I/O**: ELAN userspace fingerprint unlock (`RidgeKey 1.1.1`) and BayHub SD cold-boot card read.<br>**Overnight & patches**: Peripheral-free overnight battery/wake retest after wake fixes, plus on-device validation of `XeMTL` descriptor snapshot acceleration and the `C1` hardware cursor fastpath. |
 
-![The ThinkBook’s internal display set to 120 Hz alongside the Tahoe 26.0 system information](assets/thinkbook-120hz.png)
+<p align="center"><sub><a href="#prebuilt-kit">Prebuilt kit</a>　·　<a href="#hardware-records">Hardware records</a>　·　<a href="#next-steps">Next steps</a></sub></p>
 
-*Captured on this ThinkBook on 2026-12-01. Displays shows the `TL145MDXP02` panel profile and a refresh rate of 120 Hz.*
+## Prebuilt kit
 
-**For other 21TK owners**　[OpenCore configuration, ACPI sources and networking patches](reference/README.md) · [120 Hz modeset logs](reference/evidence/display-120hz.txt) · [Clock-check patch](reference/patches/graphics/120hz-clock.patch)
+Targets model **21TK** on **Tahoe 26.0 (25A354)**. Download `ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip`, run `Prepare-Windows.cmd` on Windows to prepare the external OpenCore USB, then run `Install.command` inside Tahoe to install graphics acceleration.
 
-## Hardware status
+<sub><a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/download/v0.1.0-21tk-25A354/ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip">Direct download (116 MiB)</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/download/v0.1.0-21tk-25A354/SHA256SUMS.txt">SHA-256 checksums</a> · <a href="release/START-HERE.md">Full install &amp; rollback guide</a> · Note: the v0.1.0 archive predates the ThinkBookECWake v1.1.0 physical wake and B1 cross-reboot backlight persistence milestones.</sub>
 
-| Hardware | Verified behavior |
-| :--- | :--- |
-| **Arc 140T graphics** | XeGfx and XeMTL provide hardware compositing for WindowServer. The panel runs at 120 Hz over an uncompressed four-lane HBR3 link. |
-| **S0ix sleep** | S0ix residency and GPU resume have been observed. Physical power-button wake can still fail on repeated tests. |
-| **I219-V Ethernet** | The controller negotiates a gigabit link and its hardware can power down during sleep. |
-| **BE200 wireless and Bluetooth** | Wi-Fi associates, obtains an IP address, enters D3hot during sleep and reconnects after wake. Onboard Bluetooth is enabled. |
-| **Goodix trackpad** | The GXTP5100 uses GPIO interrupts. Both the I2C controller and the trackpad passed suspend and resume tests. |
-| **Realtek audio** | The ALC257 passed audio testing with SimpleHDA and AppleALC using `layout-id=18`. |
+## Hardware records
 
-<details>
-<summary>Device IDs and the 120 Hz mode-setting fix</summary>
+Tested baseline: `21TK`, BIOS `R6CN24WW`, Tahoe `25A354`, Tianma `TMA2061` internal eDP panel, `MacBookPro16,2` platform identity. OpenCore `1.0.8` defaults to Tahoe in `3s` from external USB (factory Windows 11 on the internal NVMe is untouched); the production `EFI/` tree has been trimmed to a zero-orphan `107`-file / `32.56 MiB` layout (`12` Darwin-isolated ACPI tables, `29` enabled kexts), byte-verified against the boot USB via SHA-256.
 
-This is an Arrow Lake-H platform. The PCI IDs are `8086:7D51` for the Arc 140T, `8086:57A1` for the I219-V, and `8086:272B` for the BE200.
-
-When the Tianma panel switched to 120 Hz, the actual pixel clock differed from the requested clock by just **1 kHz**. The driver's exact equality check consequently rejected a mode the hardware had already applied.
-
-</details>
-
-## Sleep measurements
+### Sleep and standby
 
 | Test conditions | Measurement |
 | :--- | :--- |
-| **Short sleep on AC** · fully charged, peripherals attached | The external USB-C meter read **1.60–1.61 W**. Short sleep tests recorded about **99%** CPU package C10 residency and **91–93%** platform SLP_S0 residency. |
-| **Overnight on battery** · USB hub, flash drive, USB Ethernet adapter and receiver attached | **92% → 83% in 7.35 hours**, averaging **1.22 percentage points per hour**. The machine returned to S0ix after each of five background wakes (DarkWakes). |
+| **Short sleep on AC**<br><sub>Full charge, peripherals attached</sub> | With Bluetooth and `ALC257` audio enabled, external USB-C meter power dropped to **1.60–1.61 W**; CPU package C10 residency ~**99%**, platform SLP_S0 residency **91.47%–92.74%**. |
+| **Overnight on battery**<br><sub>USB hub, flash drive, USB NIC & receiver</sub> | With default persistent `mode=3`, **7.35 h drained 92% → 83%** (~**1.22%/h**; `7.93 h` total incl. 8-min wake screen-on averaged **1.56 W**); all 5 DarkWakes returned to S0ix without a panic. |
 
-The overnight run ended in a forced restart. A subsequent EC-wake configuration passed one **61-second sleep**. On a later sleep with that same configuration, the power button, keyboard and lid all failed to wake the machine.
+The overnight run used an earlier wake setup and ended in a forced restart. After adding `SSDT-ECWAKE-ThinkBook.aml` (`ECWK`) + `ThinkBookECWake v1.1.0` (draining `_Q47` pre-sleep) plus `XeGfx` spinlock and persistent `mode=3` hardening, two manual tests woke cleanly via power button (`3.374 s`) and lid open (`3.481 s`) while keeping `mode=3`. A peripheral-free overnight battery retest is pending.
 
-## Open issues
+### Desktop frame pacing
 
-### An updating background reduces frame presentation on the 120 Hz desktop
-
-System Settings stayed in front, the window positions were fixed, and the same small corner animation ran throughout. Changing only the test window underneath produced these whole-display presentation rates.
+System Settings stayed in front with fixed window coordinates and an identical corner animation. Toggling only whether the underlying test window updated continuously produced these whole-display presentation rates.
 
 | Static background window | Continuously updating background window |
 | :---: | :---: |
 | **99.4–106.5 frames/s** | **47.5–50.6 frames/s** |
 
-Finder reproduced the slowdown in the same layout. The trigger is reproducible. We are still measuring which compositing step costs the most time.
+**Root cause isolated**: Focusing an overlapping window triggers Tahoe `Liquid Glass` live backdrop capture and multi-pass blur, inflating the `WindowServer` main compositing buffer from `4–6 Pass / 11–13 Draw` (unfocused) to `43–45 Pass / 147–149 Draw` (~`5.6×` draws per submission) while `swcursor=1` couples pointer smoothness to whole-screen flips. Shifting focus away (keeping the window visible) restores `80–90 frames/s`. Offline unit tests passed for both `XeMTLDriver` descriptor snapshot acceleration and the `XeGfx` `C1` hardware-cursor fastpath; on-device verification is next.
 
-### Wake sources and peripherals
+<details>
+<summary>View 120 Hz on-device screenshot</summary>
 
-- **Lid wake.** The lid and the power button share an EC event. A separate lid-wake experiment triggered a false wake **17 ms** after sleep entry. Reliable power-button and lid wake remain under test.
-- **Awaiting hardware validation.** Cold-start card access on the BayHub SD reader and userspace unlock with the ELAN fingerprint reader.
+![ThinkBook internal display running at 120 Hz alongside Tahoe 26.0 System Information](assets/thinkbook-120hz.png)
+
+<sub>Captured 2026-12-01. Internal panel profile `TL145MDXP02` at 120 Hz; `B1` cross-reboot backlight persistence passed both `88%` and `31%` verification cycles.</sub>
+
+</details>
+
+<details>
+<summary>View eight hardware components and platform boundaries</summary>
+
+| Hardware | Verified behavior |
+| :--- | :--- |
+| **Arc 140T graphics** | `XeGfx 0.0.44` and `XeMTL` drive 120 Hz (uncompressed HBR3 ×4); `XeGfxDisplay 0.5-m3d` provides `B1` backlight persistence; boot-time `idr_preload` preemption panic fixed. |
+| **S0ix sleep & wake** | Persistent `mode=3` S0ix suspend at boot (`C10: 99%`, `91%–93%` `SLP_S0`); `ECWK` + `ThinkBookECWake v1.1.0` restores desktop via power button and lid. |
+| **I219-V Ethernet** | `I219V24-K1Fix v4` negotiates 1GbE on built-in `en0` (`IOBuiltin=Yes`) and gates `GBE` + `PSF4` during sleep. |
+| **BE200 Wi-Fi & Bluetooth** | `AirportItlwm-25A354-OUI` (`en2`) + `-s0ixwifipm` reconnects after wake; Bluetooth `v2.5.3 + BlueToolFixup v2.7.5` stops `bluetoothd` 32s crash loops with zero sleep blockers. |
+| **Goodix trackpad** | `GXTP5100` uses native GPIO interrupts with single-frame jump correction; `I2C0` enables PCI D3 PM to clear LPSS gating and wake cleanly. |
+| **Realtek audio** | `ALC257` runs via `SimpleHDA 1.0.2 + AppleALC 1.9.8` (`layout-id=18`), working I/O and saving ~`0.44 W` in S0ix sleep. |
+| **Input, USB & identity** | `VoodooPS2Keyboard` + `BrightnessKeys` + `ReYogaSMC`, `UTBMap` (XHCI 11 + TXHC 2), battery, RGB camera and `MacBookPro16,2` identity all operate normally. |
+| **Platform boundaries** | Firmware lacks native S3 and S4 hibernation; NPU (`VPU0`), `ISHD` sensor hub, IR camera and Intel SST DMIC array remain unsupported. |
+
+<details>
+<summary>Expand device IDs and 120 Hz pixel-clock notes</summary>
+
+Arrow Lake-H PCI IDs: Arc 140T `8086:7D51`, I219-V `8086:57A1`, BE200 `8086:272B`, `I2C0` `8086:7778`, Audio `8086:7728` / `10EC:0257`.
+
+When the Tianma panel switched to 120 Hz, the actual hardware pixel clock differed from the requested value by just **1 kHz**. The unpatched check demanded exact equality and falsely rejected a successfully applied mode.
+
+</details>
+
+</details>
+
+<sub><a href="reference/README.md">Board config &amp; network patches</a> · <a href="reference/evidence/display-120hz.txt">120 Hz modeset log</a> · <a href="reference/patches/graphics/120hz-clock.patch">Clock patch</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Hardware discussion</a></sub>
 
 ## Next steps
 
-- [ ] **Repeat overnight sleep tests.** Keep OS and driver versions fixed and compare equal-duration battery runs with and without USB peripherals. Record charge, DarkWakes and SLP_S0 residency, then check that the power button restores the desktop the next morning.
-- [ ] **Locate the compositing cost.** Alternate static and updating backgrounds in the layout above. Capture presentation intervals, draw calls per WindowServer submission, and time spent sampling and blurring the background.
-- [ ] **Validate peripherals and document patches.** Test cold-start SD access and fingerprint unlock separately. Record upstream revisions, board-specific patches, test conditions and rollback steps for verified changes.
+- [ ] **Peripheral-free overnight S0ix & PMC trimming.** Repeat overnight `mode=3` battery runs with USB peripherals detached, log DarkWakes and next-morning button wake, and trim the remaining `11` PMC blockers.
+- [ ] **On-device test of frame-pacing & HW cursor patches.** Validate the `XeMTL` descriptor snapshot optimization and `C1` hardware-cursor fastpath on the latest graphics stack under active System Settings focus.
+- [ ] **Validate optional I/O & sync public reference.** Test BayHub SD cold-boot reads (`CtlnaSDXC`) and ELAN fingerprint unlock (`RidgeKey 1.1.1`) individually, then sync the `12` SSDTs, `ThinkBookECWake v1.1.0` and `B1` patches into `reference/` and the next release.
 
 ## Upstream projects
 
 | Area | Projects and contributions |
 | :--- | :--- |
-| Graphics | The XeGfx driver, display and rendering patches, and framebuffer and Metal bring-up results from another ThinkBook. [WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07's ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) |
+| Graphics | XeGfx driver, display and rendering patches, and framebuffer/Metal bring-up from another ThinkBook. [WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07's ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) |
 | Boot and sleep | [OpenCorePkg](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) |
 | Networking | [IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) |
 | Input and audio | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC) |
