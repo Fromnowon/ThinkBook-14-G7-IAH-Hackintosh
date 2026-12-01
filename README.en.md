@@ -17,6 +17,10 @@ This ThinkBook runs a **hardware-accelerated 3072 × 1920 desktop at 120 Hz** on
 **Tested configuration · 2026-12-01**<br>
 Model `21TK` · BIOS `R6CN24WW` · Tahoe build `25A354` · Tianma `TMA2061` internal eDP panel. All measurements below come from this machine.
 
+![The ThinkBook’s internal display set to 120 Hz alongside the Tahoe 26.0 system information](assets/thinkbook-120hz.png)
+
+*Captured on this ThinkBook on 2026-12-01. Displays shows the `TL145MDXP02` panel profile and a refresh rate of 120 Hz.*
+
 ## Hardware status
 
 | Hardware | Verified behavior |
