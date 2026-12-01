@@ -106,6 +106,10 @@
         {
           "file": "patches/graphics/0005-xegfx-pm-cursor-reapply.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0006-xemtl-window-anim-pipelining.patch",
+          "status": "production"
         }
       ]
     }

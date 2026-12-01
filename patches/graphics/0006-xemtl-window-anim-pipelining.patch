@@ -1,0 +1,302 @@
+--- a/plugin/nvmtl_vk.h	2026-12-01 15:03:11
++++ b/plugin/nvmtl_vk.h	2026-12-01 15:03:58
+@@ -114,6 +114,7 @@
+ uint64_t nvmtl_perf_now(void);
+ void nvmtl_perf_note(int what, uint64_t t0, uint64_t bytes);
+ int  nvmtl_vk_buffer_import_host(void *ptr, size_t size, nvk_buffer *out);
++int  nvmtl_range_is_readonly(const void *ptr, size_t size);
+ size_t nvmtl_vk_host_import_align(void);
+ #define NVMTL_MAX_GEOMS 256
+ typedef struct { void *as; uint64_t addr; size_t size; int instance; } nvk_accel;
+--- a/plugin/nvmtl_vk.c	2026-12-01 15:03:11
++++ b/plugin/nvmtl_vk.c	2026-12-01 15:03:58
+@@ -1533,6 +1533,23 @@
+             return 0;
+         if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);
+         if (ra > a || !(info.protection & VM_PROT_WRITE)) return 0;
++        a = ra + rs;
++    }
++    return 1;
++}
++int nvmtl_range_is_readonly(const void *ptr, size_t size)
++{
++    if (!ptr || !size) return 0;
++    mach_vm_address_t a = (mach_vm_address_t)(uintptr_t)ptr, end = a + (mach_vm_address_t)size;
++    if (end < a) return 0;
++    while (a < end) {
++        mach_vm_address_t ra = a; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t info;
++        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
++        if (mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS)
++            return 0;
++        if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);
++        if (ra > a || !rs || !(info.protection & VM_PROT_READ) || (info.protection & VM_PROT_WRITE)) return 0;
++        if (end - ra <= rs) break;
+         a = ra + rs;
+     }
+     return 1;
+@@ -8946,20 +8963,56 @@
+     VkFormat vfl[2] = { (VkFormat)vkfmt, (VkFormat)vp };
+     VkImageFormatListCreateInfo fl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, ici.pNext, 2, vfl };
+     if (vp) {
+-        VkFormatProperties pp; memset(&pp, 0, sizeof pp); if (gfp) gfp(g_pdev, (VkFormat)vp, &pp);
+-        PFN_vkGetPhysicalDeviceImageFormatProperties2 gif = (PFN_vkGetPhysicalDeviceImageFormatProperties2)
+-            pvkGetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceImageFormatProperties2");
+-        VkImageFormatListCreateInfo qfl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, 2, vfl };
+-        VkPhysicalDeviceImageDrmFormatModifierInfoEXT qmi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT, &qfl,
+-            mod, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
+-        VkPhysicalDeviceImageFormatInfo2 qi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, g_linmod ? (void *)&qmi : (void *)&qfl,
+-            ici.format, ici.imageType, ici.tiling, ici.usage, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT };
+-        VkImageFormatProperties2 qo; memset(&qo, 0, sizeof qo); qo.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+-        VkResult qr = !((mod ? pp.optimalTilingFeatures : pp.linearTilingFeatures) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? VK_ERROR_FORMAT_NOT_SUPPORTED
+-                    : gif ? gif(g_pdev, &qi, &qo) : VK_ERROR_EXTENSION_NOT_PRESENT;
+-        if (qr == VK_SUCCESS) { ici.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; ici.pNext = &fl; }
+-        else { nvlog("buffer texture: VkFormat %u stays single-format - its sRGB/linear view format %u is refused (linear features 0x%x, VkResult %d%s)",
+-                     vkfmt, vp, (unsigned)pp.linearTilingFeatures, (int)qr, gif ? "" : ", no vkGetPhysicalDeviceImageFormatProperties2"); vp = 0; }
++        enum { NVP_CACHE_MAX = 32 };
++        static struct { uint32_t vkfmt, vp, tiling, usage; uint64_t mod; int valid, ok; } fcache[NVP_CACHE_MAX];
++        static uint32_t fcache_next = 0;
++        static pthread_mutex_t fcache_mu = PTHREAD_MUTEX_INITIALIZER;
++        static PFN_vkGetPhysicalDeviceImageFormatProperties2 cached_gif = NULL;
++        static int gif_init = 0;
++        static _Atomic uint64_t said_refused_fmt;
++        int cached_hit = 0, cached_ok = 0;
++        pthread_mutex_lock(&fcache_mu);
++        for (int ci = 0; ci < NVP_CACHE_MAX; ci++) {
++            if (fcache[ci].valid && fcache[ci].vkfmt == vkfmt && fcache[ci].vp == vp &&
++                fcache[ci].mod == mod && fcache[ci].tiling == (uint32_t)ici.tiling && fcache[ci].usage == (uint32_t)ici.usage) {
++                cached_hit = 1; cached_ok = fcache[ci].ok; break;
++            }
++        }
++        if (!gif_init) {
++            cached_gif = (PFN_vkGetPhysicalDeviceImageFormatProperties2)pvkGetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceImageFormatProperties2");
++            gif_init = 1;
++        }
++        PFN_vkGetPhysicalDeviceImageFormatProperties2 gif = cached_gif;
++        pthread_mutex_unlock(&fcache_mu);
++        if (cached_hit) {
++            if (cached_ok) { ici.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; ici.pNext = &fl; }
++            else vp = 0;
++        } else {
++            VkFormatProperties pp; memset(&pp, 0, sizeof pp); if (gfp) gfp(g_pdev, (VkFormat)vp, &pp);
++            VkImageFormatListCreateInfo qfl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, 2, vfl };
++            VkPhysicalDeviceImageDrmFormatModifierInfoEXT qmi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT, &qfl,
++                mod, VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
++            VkPhysicalDeviceImageFormatInfo2 qi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, g_linmod ? (void *)&qmi : (void *)&qfl,
++                ici.format, ici.imageType, ici.tiling, ici.usage, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT };
++            VkImageFormatProperties2 qo; memset(&qo, 0, sizeof qo); qo.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
++            VkResult qr = !((mod ? pp.optimalTilingFeatures : pp.linearTilingFeatures) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ? VK_ERROR_FORMAT_NOT_SUPPORTED
++                        : gif ? gif(g_pdev, &qi, &qo) : VK_ERROR_EXTENSION_NOT_PRESENT;
++            const int ok = (qr == VK_SUCCESS);
++            pthread_mutex_lock(&fcache_mu);
++            uint32_t slot = fcache_next % NVP_CACHE_MAX; fcache_next++;
++            fcache[slot].vkfmt = vkfmt; fcache[slot].vp = vp; fcache[slot].mod = mod;
++            fcache[slot].tiling = (uint32_t)ici.tiling; fcache[slot].usage = (uint32_t)ici.usage;
++            fcache[slot].ok = ok; fcache[slot].valid = 1;
++            pthread_mutex_unlock(&fcache_mu);
++            if (ok) { ici.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; ici.pNext = &fl; }
++            else {
++                const uint64_t bit = vkfmt < 64u ? (1ull << vkfmt) : (1ull << 63);
++                if (!(atomic_fetch_or(&said_refused_fmt, bit) & bit))
++                    nvlog("buffer texture: VkFormat %u stays single-format - its sRGB/linear view format %u is refused (linear features 0x%x, VkResult %d%s)",
++                          vkfmt, vp, (unsigned)pp.linearTilingFeatures, (int)qr, gif ? "" : ", no vkGetPhysicalDeviceImageFormatProperties2");
++                vp = 0;
++            }
++        }
+     }
+     VKCK(nvmtl_opaque_CreateImage(g_dev, &ici, NULL, &out->img), "vkCreateImage(buffer texture)");
+     out->layout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+--- a/plugin/NVMTLObjects.h	2026-12-01 15:03:11
++++ b/plugin/NVMTLObjects.h	2026-12-01 15:03:58
+@@ -20,7 +20,7 @@
+ @interface XeMTLBuffer : NSObject <MTLBuffer> { @public nvk_buffer _b; MTLStorageMode _storage; XeMTLHeap *_heap; NSUInteger _heapOffset;
+     void *_hostPtr; size_t _hostLen; id _hostDealloc;
+     XeMTLHeap *_subHeap; NSUInteger _subCharge; BOOL _aliased;
+-    nvk_buffer _shadow; int _syncOut; int _zshadow;
++    nvk_buffer _shadow; int _syncOut; int _zshadow; int _hostReadOnly;
+     NSUInteger _dirtyLo, _dirtyHi; } @end
+ #include <sched.h>
+ static inline void nvmtl_buf_settle(XeMTLBuffer *b) {
+--- a/plugin/NVMTLObjects.m	2026-12-01 15:03:11
++++ b/plugin/NVMTLObjects.m	2026-12-01 15:03:58
+@@ -888,8 +888,9 @@
+     t->_bparkable = !noRecycle; memcpy(t->_pkey, bkey, sizeof bkey);
+     atomic_fetch_add(brec ? &gBTRecycled : &gBTNew, 1); nvmtl_buftex_census(brec ? "recycled" : "new");
+     nvmtl_texture_desc_swizzle(t, d);
+-    nvlog("buffer %p newTextureWithDescriptor:offset:%lu bytesPerRow:%lu -> %p (%zux%zu fmt %lu usage 0x%lx, storage %lu)", (__bridge void *)self,
+-          (unsigned long)offset, (unsigned long)bpr, (__bridge void *)t, w, h, (unsigned long)d.pixelFormat, (unsigned long)d.usage, (unsigned long)_storage);
++    if (nvmtl_trace_on())
++        nvtrace("buffer %p newTextureWithDescriptor:offset:%lu bytesPerRow:%lu -> %p (%zux%zu fmt %lu usage 0x%lx, storage %lu)", (__bridge void *)self,
++                (unsigned long)offset, (unsigned long)bpr, (__bridge void *)t, w, h, (unsigned long)d.pixelFormat, (unsigned long)d.usage, (unsigned long)_storage);
+     return t; }
+ - (void)setResponsibleProcess:(int)pid { static int said; if (!said++) nvlog("setResponsibleProcess: pid %d on a buffer - per-process attribution is not kept; nothing to set (said once)", pid); }
+ - (instancetype)initStandinWithDevice:(id)device bytesNoCopy:(void *)bytes length:(NSUInteger)length deallocator:(void (^)(void *, NSUInteger))deallocator {
+@@ -951,6 +952,7 @@
+         if (n) nvmtl_managed_mark(self, r.location, r.location + n);
+         return;
+     }
++    if (_hostReadOnly) _hostReadOnly = 0;
+     nvmtl_buffer_sync_in(self); }
+ - (NSString *)label { return _label; }
+ - (void)setLabel:(NSString *)l { _label = [l copy]; }
+--- a/plugin/NVMTLDevice_contract.m	2026-12-01 15:03:11
++++ b/plugin/NVMTLDevice_contract.m	2026-12-01 15:03:58
+@@ -64,8 +64,17 @@
+     }
+     memcpy(b->_b.map, a0, a1);
+     b->_hostPtr = a0; b->_hostLen = (size_t)a1;
+-    { static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: COPIED %lu bytes at %p (import alignment %zu) \u2014 resynced at every submission",
+-                                          (unsigned long)a1, a0, nvmtl_vk_host_import_align()); }
++    b->_hostReadOnly = nvmtl_range_is_readonly(a0, (size_t)a1);
++    if (b->_hostReadOnly) {
++        static _Atomic int said_ro;
++        if (atomic_fetch_add(&said_ro, 1) < 8)
++            nvlog("newBufferWithBytesNoCopy: COPIED ONCE %lu read-only bytes at %p (VM_PROT_READ immutable — submit-ahead unblocked)",
++                  (unsigned long)a1, a0);
++    } else {
++        static int said;
++        if (!said++) nvlog("newBufferWithBytesNoCopy: COPIED %lu bytes at %p (import alignment %zu) \u2014 resynced at every submission",
++                           (unsigned long)a1, a0, nvmtl_vk_host_import_align());
++    }
+     return b;
+ }
+ - (id)newBufferWithDescriptor:(id)a0 { nvlog("newBufferWithDescriptor: -> nil (not built yet)"); return nil; }
+--- a/plugin/NVMTLEventSync.m	2026-12-01 15:03:11
++++ b/plugin/NVMTLEventSync.m	2026-12-01 15:03:58
+@@ -58,6 +58,7 @@
+ // Queue keys and command-buffer references are weak. An abandoned recording is
+ // never registered; completion removes committed entries without retaining VRAM.
+ static NSMapTable *nvmtl_surface_writers;
++static os_unfair_lock nvmtl_surface_writers_lock = OS_UNFAIR_LOCK_INIT;
+ // <wtl>
+ // surface id and plane in one tagged NSNumber: no allocation on the per-bind path (it was a formatted string)
+ static id nvmtl_surface_writer_key(XeMTLTexture *t) {
+@@ -66,33 +67,33 @@
+ // </wtl>
+ static BOOL nvmtl_surface_pending_write(XeMTLCommandBuffer *cb, XeMTLTexture *t) {
+     if (!cb || !t || !t->_surf) return NO;
+-    @synchronized ([XeMTLCommandBuffer class]) {
+-        id key = nvmtl_surface_writer_key(t);   // <wtl>
+-        for (id queue in nvmtl_surface_writers.keyEnumerator) {
+-            NSDictionary *writes = [nvmtl_surface_writers objectForKey:queue];
+-            XeMTLPendingSurfaceWrite *write = writes[key];
+-            XeMTLCommandBuffer *writer = write ? write->buffer : nil;
+-            XeMTLTexture *backing = write ? write->texture : nil;
+-            const BOOL sameBacking = backing && (backing == t || (backing->_vramOn && t->_vramOn));
+-            if (writer && writer != cb && sameBacking && write->seed == IOSurfaceGetSeed(t->_surf)) return YES;
+-        }
+-        return NO;
++    id key = nvmtl_surface_writer_key(t);   // <wtl>
++    const uint32_t seed = IOSurfaceGetSeed(t->_surf);
++    BOOL found = NO;
++    os_unfair_lock_lock(&nvmtl_surface_writers_lock);
++    for (id queue in nvmtl_surface_writers.keyEnumerator) {
++        NSDictionary *writes = [nvmtl_surface_writers objectForKey:queue];
++        XeMTLPendingSurfaceWrite *write = writes[key];
++        XeMTLCommandBuffer *writer = write ? write->buffer : nil;
++        XeMTLTexture *backing = write ? write->texture : nil;
++        const BOOL sameBacking = backing && (backing == t || (backing->_vramOn && t->_vramOn));
++        if (writer && writer != cb && sameBacking && write->seed == seed) { found = YES; break; }
+     }
++    os_unfair_lock_unlock(&nvmtl_surface_writers_lock);
++    return found;
+ }
+ static void nvmtl_surface_register_writes(XeMTLCommandBuffer *cb) {
+-    // The same lock as pending_write and finish_writes, taken here too: the map is shared with the completion thread, and
+-    // its one caller holding this (recursive) lock today must not be what keeps WindowServer's heap intact.
+-    @synchronized ([XeMTLCommandBuffer class]) {
+-        if (!nvmtl_surface_writers) nvmtl_surface_writers = [NSMapTable weakToStrongObjectsMapTable];
+-        NSMutableDictionary *writes = [nvmtl_surface_writers objectForKey:cb->_queue];
+-        for (XeMTLSubmissionPart *part in cb->_parts) for (XeMTLTexture *t in part->surfaces) {
+-            if (!t->_surf) continue;
+-            if (!writes) { writes = [NSMutableDictionary new]; [nvmtl_surface_writers setObject:writes forKey:cb->_queue]; }
+-            XeMTLPendingSurfaceWrite *write = [XeMTLPendingSurfaceWrite new];
+-            write->buffer = cb; write->texture = t; write->seed = IOSurfaceGetSeed(t->_surf);
+-            writes[nvmtl_surface_writer_key(t)] = write;
+-        }
++    os_unfair_lock_lock(&nvmtl_surface_writers_lock);
++    if (!nvmtl_surface_writers) nvmtl_surface_writers = [NSMapTable weakToStrongObjectsMapTable];
++    NSMutableDictionary *writes = [nvmtl_surface_writers objectForKey:cb->_queue];
++    for (XeMTLSubmissionPart *part in cb->_parts) for (XeMTLTexture *t in part->surfaces) {
++        if (!t->_surf) continue;
++        if (!writes) { writes = [NSMutableDictionary new]; [nvmtl_surface_writers setObject:writes forKey:cb->_queue]; }
++        XeMTLPendingSurfaceWrite *write = [XeMTLPendingSurfaceWrite new];
++        write->buffer = cb; write->texture = t; write->seed = IOSurfaceGetSeed(t->_surf);
++        writes[nvmtl_surface_writer_key(t)] = write;
+     }
++    os_unfair_lock_unlock(&nvmtl_surface_writers_lock);
+ }
+ // WindowServer frame completion, with NVAccel's nvSurfGpuEscape: each surface a WindowServer command buffer renders is
+ // marked pending when it commits and ready when the GPU has finished it, and the swap waits for that in the kernel, off
+@@ -307,14 +308,14 @@
+ }
+ static void nvmtl_surface_finish_writes(XeMTLCommandBuffer *cb) {
+     nvmtl_ws_mark_ready(cb);
+-    @synchronized ([XeMTLCommandBuffer class]) {
+-        NSMutableDictionary *writes = [nvmtl_surface_writers objectForKey:cb->_queue];
+-        for (id key in [writes.allKeys copy]) {   // <wtl>
+-            XeMTLPendingSurfaceWrite *write = writes[key];
+-            if (!write->buffer || write->buffer == cb) [writes removeObjectForKey:key];
+-        }
+-        if (!writes.count) [nvmtl_surface_writers removeObjectForKey:cb->_queue];
++    os_unfair_lock_lock(&nvmtl_surface_writers_lock);
++    NSMutableDictionary *writes = [nvmtl_surface_writers objectForKey:cb->_queue];
++    for (id key in [writes.allKeys copy]) {   // <wtl>
++        XeMTLPendingSurfaceWrite *write = writes[key];
++        if (!write->buffer || write->buffer == cb) [writes removeObjectForKey:key];
+     }
++    if (!writes.count) [nvmtl_surface_writers removeObjectForKey:cb->_queue];
++    os_unfair_lock_unlock(&nvmtl_surface_writers_lock);
+ }
+ 
+ @implementation XeMTLSubmissionPart
+@@ -565,7 +566,19 @@
+ }
+ // A texture over a copy-backed buffer must refresh the same bytes as a direct
+ // buffer binding. Keep direct managed-buffer writeback and copy each backing once.
++static BOOL nvmtl_rohost_on(void) {
++    static _Atomic uint64_t checked; static _Atomic int on = 1;
++    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    if (now - atomic_load(&checked) > 1000000000ull) {
++        atomic_store(&checked, now);
++        const int v = access("/private/tmp/xemtl-no-rohost", F_OK) != 0;
++        if (v != atomic_exchange(&on, v))
++            nvlog("commit: read-only no-copy skip %s (sentinel /private/tmp/xemtl-no-rohost)", v ? "ON" : "OFF");
++    }
++    return atomic_load(&on) != 0;
++}
+ static NSArray<XeMTLBuffer *> *nvmtl_submission_copies(NSSet *resources, BOOL writtenOnly) {
++    const BOOL skipRO = !writtenOnly && nvmtl_rohost_on();
+     NSMutableSet<XeMTLBuffer *> *copies = nil;
+     for (id resource in resources) {
+         XeMTLBuffer *buffer = nil;
+@@ -576,7 +589,8 @@
+                 !(texture->_usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget))) continue;
+             buffer = texture->_backBuf ?: (texture->_parent ? texture->_parent->_backBuf : nil);
+         }
+-        if (!buffer || (!buffer->_hostPtr && !buffer->_shadow.map)) continue;
++        const BOOL hasMutableHost = buffer && buffer->_hostPtr && !(skipRO && buffer->_hostReadOnly);
++        if (!buffer || (!hasMutableHost && !buffer->_shadow.map)) continue;
+         if (!copies) copies = [NSMutableSet new];
+         [copies addObject:buffer];
+     }
+@@ -587,9 +601,10 @@
+     // A sealed part's membership and its buffers' backing modes do not change.
+     // The ahead pass can retry a held part many times: discover its upload
+     // backings once, but refresh their bytes only when it actually submits.
++    const BOOL skipRO = nvmtl_rohost_on();
+     part->copyInputs = nvmtl_submission_copies(part->resources, NO);
+     for (XeMTLBuffer *buffer in part->copyInputs) {
+-        if (buffer->_hostPtr) { part->hasHostCopies = YES; break; }
++        if (buffer->_hostPtr && !(skipRO && buffer->_hostReadOnly)) { part->hasHostCopies = YES; break; }
+     }
+     part->copyInputsPrepared = YES;
+ }
+@@ -821,7 +836,7 @@
+ static void nvmtl_pump_buffers(void) {
+     static dispatch_once_t once; static dispatch_queue_t worker;
+     const BOOL async = nvmtl_async_commit_on();
+-    if (async) dispatch_once(&once, ^{ worker = dispatch_queue_create("nvmtl.execution", DISPATCH_QUEUE_SERIAL); });
++    if (async) dispatch_once(&once, ^{ worker = dispatch_queue_create("nvmtl.execution", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0)); });
+     if (!async) { nvmtl_vk_clock_refresh(); nvmtl_pump_buffers_sync(); return; }
+     @synchronized ([XeMTLCommandBuffer class]) {
+         if (!nvmtl_pending_buffers.count) return;
