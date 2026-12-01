@@ -14,6 +14,8 @@
 
 这台 ThinkBook 已能在内屏上运行 **3072 × 1920、120 Hz 的硬件加速桌面**，也能进入 S0ix 低功耗待机。OpenCore 1.0.8 从外置 U 盘启动，内置盘保留原厂 Windows 11 引导。当前重点是桌面掉帧和无外设时的整晚耗电。
 
+**同款 21TK 免编译安装包**　下载 Release 中的 `ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip`。Windows 运行 `Prepare-Windows.cmd` 生成引导 USB 所需的 EFI，进入 Tahoe 后运行 `Install.command` 安装预编译的 Arc 140T 加速驱动。[下载与校验值](https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/tag/v0.1.0-21tk-25A354) · [安装和回滚步骤](release/START-HERE.md)
+
 **实测基线 · 2026-12-01**<br>
 机型 `21TK` · BIOS `R6CN24WW` · Tahoe `25A354` · 天马 `TMA2061` eDP 内屏。以下数据均来自这一台机器。
 

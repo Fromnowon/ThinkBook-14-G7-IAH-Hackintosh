@@ -1,8 +1,8 @@
 # 21TK 实机参考文件 / Board reference
 
-联想 ThinkBook 14 G7+ IAH（`21TK`），BIOS `R6CN24WW`，macOS 26.0（`25A354`），OpenCore 1.0.8。这里提供可逐项检查的源码、配置快照和实测摘录。核显依赖安装在 macOS 卷上的定制 XeGfx 与 XeMTL 组件。公开材料适合对照自己的工程，完整启动还需要自行组装 EFI 和系统侧驱动。
+联想 ThinkBook 14 G7+ IAH（`21TK`），BIOS `R6CN24WW`，macOS 26.0（`25A354`），OpenCore 1.0.8。这里提供可逐项检查的源码、配置快照和实测摘录。核显依赖安装在 macOS 卷上的定制 XeGfx 与 XeMTL 组件。本目录供源码对照使用，同款实机可以直接从 Release 获取预编译驱动和 EFI 准备工具。[免编译安装指南](../release/START-HERE.md)
 
-These files document one 21TK with BIOS R6CN24WW on Tahoe build 25A354. The graphics stack includes custom components on the macOS volume. The configuration and patches below are intended for comparison and source-level reproduction.
+These files document one 21TK with BIOS R6CN24WW on Tahoe build 25A354. The graphics stack includes custom components on the macOS volume. The configuration and patches below support source-level reproduction. The release contains prebuilt drivers and a USB preparation tool for matching hardware. [Prebuilt kit instructions](../release/START-HERE.md)
 
 ## 文件入口 / Files
 

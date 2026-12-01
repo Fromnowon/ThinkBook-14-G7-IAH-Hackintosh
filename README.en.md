@@ -14,6 +14,8 @@
 
 This ThinkBook runs a **hardware-accelerated 3072 × 1920 desktop at 120 Hz** on its internal panel and enters S0ix low-power idle. OpenCore 1.0.8 boots from an external USB drive, preserving the factory Windows 11 boot setup on the internal drive. Current work focuses on desktop frame pacing and overnight battery drain with peripherals detached.
 
+**Prebuilt kit for the 21TK**　Download `ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip` from Releases. Run `Prepare-Windows.cmd` to generate the external-USB EFI, then run `Install.command` on Tahoe to install the prebuilt Arc 140T stack. [Download and checksum](https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/tag/v0.1.0-21tk-25A354) · [Install and recovery guide](release/START-HERE.md)
+
 **Tested configuration · 2026-12-01**<br>
 Model `21TK` · BIOS `R6CN24WW` · Tahoe build `25A354` · Tianma `TMA2061` internal eDP panel. All measurements below come from this machine.
 
