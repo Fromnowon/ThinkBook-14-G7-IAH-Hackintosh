@@ -1,0 +1,14 @@
+ThinkBook 14 G7+ IAH (21TK), R6CN24WW, 285H / 8086:7D51
+Tianma TMA2061 / TL145MDXP02, Tahoe 26.0 (25A354)
+Bring-up excerpts, 2026-11-26. XeGfx 0.0.44 derivative and ArrowWhatever patch series.
+
+1. Original forced-DSC request at 120 Hz
+commit K3 3072x1920@120/8bpc+dsc -> -22 in 100 us
+
+2. After the local uncompressed-first change, before the clock fix
+committed K3 3072x1920@120/8bpc ok: clock 781885 kHz port_clock 810000 lanes 4 bpp 24 dsc 0
+Requested clock: 781886 kHz. The exact clock comparison rejected the mode.
+
+3. After checking commit success and allowing a bounded clock difference
+committed K3 3072x1920@120/8bpc ok: clock 781885 kHz port_clock 810000 lanes 4 bpp 24 max_bpc 8 dsc 0
+XEGFX_DISPLAY: K3: setDisplayMode(0x3) -> KAPI setMode(1) 120.000 Hz rc 0x0 in 1241436 us

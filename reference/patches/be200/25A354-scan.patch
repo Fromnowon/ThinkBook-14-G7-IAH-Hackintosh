@@ -1,0 +1,37 @@
+--- a/AirportItlwm/AirportItlwmSkywalkInterface.cpp
++++ b/AirportItlwm/AirportItlwmSkywalkInterface.cpp
+@@ -1054,7 +1054,8 @@
+ IOReturn AirportItlwmSkywalkInterface::
+ setSCAN_REQ(struct apple80211_scan_data *sd)
+ {
+-#if defined(AIRPORT_WCL) && __IO80211_TARGET == __MAC_15_2
++#if defined(AIRPORT_WCL) && (__IO80211_TARGET == __MAC_15_2 || defined(ITL_TAHOE_25D2140))
++    // The BSD scan ioctl also uses the WCL completion timer on early Tahoe.
+     if (!sd || sd->ssid_len > sizeof(sd->ssid) ||
+         sd->num_channels > nitems(sd->channels) ||
+         sd->scan_type < APPLE80211_SCAN_TYPE_ACTIVE ||
+--- a/AirportItlwm/WCL/WCL.cpp
++++ b/AirportItlwm/WCL/WCL.cpp
+@@ -74,7 +74,12 @@
+ // IO80211 waits for the complete request, including every band and batch.
+ // airportd gives up on a scan after 17-20 s (-3905 'Timeout') and the Personal Hotspot fallback
+ // scans every channel, 6 GHz included, which takes longer than that; end earlier and keep what was heard.
++#ifdef ITL_TAHOE_25D2140
++// The interactive CoreWLAN client on 25A354 times out after ten seconds.
++static constexpr uint32_t WCL_SCAN_TIMEOUT_MS = 7500;
++#else
+ static constexpr uint32_t WCL_SCAN_TIMEOUT_MS = 14000;
++#endif
+ 
+ IOReturn AirportItlwmSkywalkInterface::wclUserEapolGated(
+     OSObject *, void *arg0, void *arg1, void *arg2, void *arg3)
+@@ -556,6 +561,9 @@
+     scanDeferred = !(ic->ic_if.if_flags & IFF_RUNNING);
+     scanCompleted = false;
+     wclScanCount++;
++#ifdef ITL_TAHOE_25D2140
++    setProperty("WCLScanRequests", (UInt64)wclScanCount, 32);
++#endif
+     wclScanLivePosts = wclScanLiveFailures = 0;
+     absolutetime_to_nanoseconds(mach_absolute_time(), &wclScanStartNs);
+     bzero(wclScanBeaconByChan, sizeof(wclScanBeaconByChan));

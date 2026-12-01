@@ -21,12 +21,14 @@ Model `21TK` · BIOS `R6CN24WW` · Tahoe build `25A354` · Tianma `TMA2061` inte
 
 *Captured on this ThinkBook on 2026-12-01. Displays shows the `TL145MDXP02` panel profile and a refresh rate of 120 Hz.*
 
+**For other 21TK owners**　[OpenCore configuration, ACPI sources and networking patches](reference/README.md) · [120 Hz modeset logs](reference/evidence/display-120hz.txt) · [Clock-check patch](reference/patches/graphics/120hz-clock.patch)
+
 ## Hardware status
 
 | Hardware | Verified behavior |
 | :--- | :--- |
 | **Arc 140T graphics** | XeGfx and XeMTL provide hardware compositing for WindowServer. The panel runs at 120 Hz over an uncompressed four-lane HBR3 link. |
-| **S0ix sleep** | The GPU suspends and resumes with the system. Enabling the embedded controller (EC) wake event lets a short press of the power button wake the machine from a short sleep. |
+| **S0ix sleep** | S0ix residency and GPU resume have been observed. Physical power-button wake can still fail on repeated tests. |
 | **I219-V Ethernet** | The controller negotiates a gigabit link and its hardware can power down during sleep. |
 | **BE200 wireless and Bluetooth** | Wi-Fi associates, obtains an IP address, enters D3hot during sleep and reconnects after wake. Onboard Bluetooth is enabled. |
 | **Goodix trackpad** | The GXTP5100 uses GPIO interrupts. Both the I2C controller and the trackpad passed suspend and resume tests. |
@@ -48,7 +50,7 @@ When the Tianma panel switched to 120 Hz, the actual pixel clock differed from t
 | **Short sleep on AC** · fully charged, peripherals attached | The external USB-C meter read **1.60–1.61 W**. Short sleep tests recorded about **99%** CPU package C10 residency and **91–93%** platform SLP_S0 residency. |
 | **Overnight on battery** · USB hub, flash drive, USB Ethernet adapter and receiver attached | **92% → 83% in 7.35 hours**, averaging **1.22 percentage points per hour**. The machine returned to S0ix after each of five background wakes (DarkWakes). |
 
-The overnight test preceded the power-button wake fix and required a forced restart at the end. Manual wake now works after a **61-second sleep**. An overnight retest is pending.
+The overnight run ended in a forced restart. A subsequent EC-wake configuration passed one **61-second sleep**. On a later sleep with that same configuration, the power button, keyboard and lid all failed to wake the machine.
 
 ## Open issues
 
@@ -64,7 +66,7 @@ Finder reproduced the slowdown in the same layout. The trigger is reproducible. 
 
 ### Wake sources and peripherals
 
-- **Lid wake.** The lid and the power button share an EC event. A separate lid-wake experiment triggered a false wake **17 ms** after sleep entry. The current configuration uses power-button wake.
+- **Lid wake.** The lid and the power button share an EC event. A separate lid-wake experiment triggered a false wake **17 ms** after sleep entry. Reliable power-button and lid wake remain under test.
 - **Awaiting hardware validation.** Cold-start card access on the BayHub SD reader and userspace unlock with the ELAN fingerprint reader.
 
 ## Next steps

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleGetInfoString</key>
+	<string>Codeless kext for Lenovo ThinkBook 14 G7+ IAH (Arrow Lake-H I2C 8086:7778-777B and legacy spoof 8086:A0E8) via VoodooI2CPCILakeController (requires VoodooI2C 2.9.1 and -vi2c-force-polling)</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.thinkbook.I2CArrowLakeH</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>ThinkBookI2CArrowLakeH</string>
+	<key>CFBundlePackageType</key>
+	<string>KEXT</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>CFBundleVersion</key>
+	<string>1.0.0</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>VoodooI2CPCIArrowLakeHController</key>
+		<dict>
+			<key>CFBundleIdentifier</key>
+			<string>com.alexandred.VoodooI2C</string>
+			<key>I2CClkRate</key>
+			<integer>133000000</integer>
+			<key>I2CSclFallingTimeNs</key>
+			<integer>208</integer>
+			<key>I2CSdaFallingTimeNs</key>
+			<integer>171</integer>
+			<key>I2CSdaHoldTimeNs</key>
+			<integer>42</integer>
+			<key>IOClass</key>
+			<string>VoodooI2CPCILakeController</string>
+			<key>IOPCIMatch</key>
+			<string>0x77788086</string>
+			<key>IOProbeScore</key>
+			<integer>9999</integer>
+			<key>IOProviderClass</key>
+			<string>IOPCIDevice</string>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.alexandred.VoodooI2C</key>
+		<string>2.0</string>
+		<key>com.apple.kpi.iokit</key>
+		<string>14</string>
+	</dict>
+	<key>OSBundleRequired</key>
+	<string>Root</string>
+</dict>
+</plist>

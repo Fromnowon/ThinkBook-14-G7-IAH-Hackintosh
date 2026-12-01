@@ -1,0 +1,25 @@
+--- a/gpu/xkpi/src/i915/xg_display_hook.c
++++ b/gpu/xkpi/src/i915/xg_display_hook.c
+@@ -1791,11 +1791,16 @@
+ 	xg_kms_update_joiner();
+ 	cs = to_intel_crtc_state(gXgKmsCrtc->base.state);
+-	if (gXgKmsCommitted == 1 && cs->hw.adjusted_mode.crtc_clock == m->clock) {
+-		gXgKmsModeCurrent = (int)mode_id;
+-		rc = XG_KMS_OK;
+-	} else {
+-		gXgKmsCommitted = 1;
+-		rc = XG_KMS_ERR_BUSY;
++	{
++		int clk_diff = cs->hw.adjusted_mode.crtc_clock - m->clock;
++		if (clk_diff < 0)
++			clk_diff = -clk_diff;
++		if (gXgKmsCommitted == 1 && gXgKmsLastCommitRet == 0 && clk_diff <= 1000) {
++			gXgKmsModeCurrent = (int)mode_id;
++			rc = XG_KMS_OK;
++		} else {
++			gXgKmsCommitted = 1;
++			rc = XG_KMS_ERR_BUSY;
++		}
+ 	}
+ 	mutex_unlock(&gXgKmsModeLock);
+ 	return (rc);

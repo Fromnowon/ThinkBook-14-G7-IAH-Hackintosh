@@ -1,0 +1,66 @@
+--- a/include/Airport/macOS26/IO80211InfraProtocol.h
++++ b/include/Airport/macOS26/IO80211InfraProtocol.h
+@@ -290,10 +290,14 @@
+     virtual IOReturn getSMARTCCA_OPMODE(apple80211_smartcca_opmode*) = 0;
+     virtual IOReturn getLQM_STATISTICS(apple80211_lqm_statistics*) = 0;
+     virtual IOReturn getHE_CAPABILITY(apple80211_he_capability*) = 0;
++#ifndef ITL_TAHOE_25A354
+     virtual IOReturn getDEVICE_ORIENTATION(apple80211_device_orientation*) = 0;
+     virtual IOReturn getACCESSORY_STATE(apple80211_device_accessory_info*) = 0;
++#endif
+     virtual IOReturn getP2P_DEVICE_CAPABILITY(apple80211_p2p_device_capability*) = 0;
++#ifndef ITL_TAHOE_25A354
+     virtual IOReturn getPOWERTABLE_VERSION(apple80211_powertable_version_data*) = 0;
++#endif
+     virtual IOReturn setCIPHER_KEY(apple80211_key*) = 0;
+     virtual IOReturn setCHANNEL(apple80211_channel_data*) = 0;
+     virtual IOReturn setPOWERSAVE(apple80211_powersave_data*) = 0;
+@@ -411,11 +415,15 @@
+     virtual IOReturn setDBRG_ENTROPY(apple80211_drbg_entropy*) = 0;
+     virtual IOReturn setSDB_ENABLE(apple80211_sdb_enable*) = 0;
+     virtual IOReturn setBTCOEX_EXT_PROFILE(apple80211_btcoex_ext_profile*) = 0;
++#ifndef ITL_TAHOE_25A354
+     virtual IOReturn setDEVICE_ORIENTATION(apple80211_device_orientation*) = 0;
+     virtual IOReturn setACCESSORY_STATE(apple80211_device_accessory_info*) = 0;
++#endif
+     virtual IOReturn setOS_ELIGIBILITY(apple80211_os_eligibility*) = 0;
+     virtual IOReturn setTX_MODE_CONFIG(apple80211_tx_mode_config*) = 0;
++#ifndef ITL_TAHOE_25A354
+     virtual IOReturn setMITIGATE_INTERFERENCE(apple80211_mitigate_interference*) = 0;
++#endif
+ #ifdef ITL_MACOS27
+     virtual IOReturn _itl27InfraProtocolTail() { return kIOReturnUnsupported; }  // macOS 27 slot 677, pure in Apple's table
+ #endif
+--- a/AirportItlwm/AirportItlwmSkywalkInterface.hpp
++++ b/AirportItlwm/AirportItlwmSkywalkInterface.hpp
+@@ -41,10 +41,14 @@
+ #if __IO80211_TARGET != __MAC_15_2
+     IOReturn getSMARTCCA_OPMODE(apple80211_smartcca_opmode*) override { return kIOReturnUnsupported; }
+     IOReturn getLQM_STATISTICS(apple80211_lqm_statistics*) override { return kIOReturnUnsupported; }
++#ifndef ITL_TAHOE_25A354
+     IOReturn getDEVICE_ORIENTATION(apple80211_device_orientation*) override { return kIOReturnUnsupported; }
+     IOReturn getACCESSORY_STATE(apple80211_device_accessory_info*) override { return kIOReturnUnsupported; }
++#endif
+     IOReturn getP2P_DEVICE_CAPABILITY(apple80211_p2p_device_capability*) override { return kIOReturnUnsupported; }
++#ifndef ITL_TAHOE_25A354
+     IOReturn getPOWERTABLE_VERSION(apple80211_powertable_version_data*) override { return kIOReturnUnsupported; }
++#endif
+ #endif
+     IOReturn setCLEAR_PMKSA_CACHE(void*) override;
+     IOReturn setDYNAMIC_RSSI_WINDOW_CONFIG(apple80211_dynamic_rssi_window_config*) override { return kIOReturnUnsupported; }
+@@ -108,11 +112,15 @@
+     IOReturn setSDB_ENABLE(apple80211_sdb_enable*) override { return kIOReturnUnsupported; }
+ #if __IO80211_TARGET != __MAC_15_2
+     IOReturn setBTCOEX_EXT_PROFILE(apple80211_btcoex_ext_profile*) override { return kIOReturnUnsupported; }
++#ifndef ITL_TAHOE_25A354
+     IOReturn setDEVICE_ORIENTATION(apple80211_device_orientation*) override { return kIOReturnUnsupported; }
+     IOReturn setACCESSORY_STATE(apple80211_device_accessory_info*) override { return kIOReturnUnsupported; }
++#endif
+     IOReturn setOS_ELIGIBILITY(apple80211_os_eligibility*) override { return kIOReturnUnsupported; }
+     IOReturn setTX_MODE_CONFIG(apple80211_tx_mode_config*) override { return kIOReturnUnsupported; }
++#ifndef ITL_TAHOE_25A354
+     IOReturn setMITIGATE_INTERFERENCE(apple80211_mitigate_interference*) override { return kIOReturnUnsupported; }
++#endif
+     IOReturn setMacAddress(mloAddrArray &) override;
+ #endif
+     IOReturn getROAM_PROFILE(apple80211_roam_profile_all_bands *) override { return kIOReturnUnsupported; }
