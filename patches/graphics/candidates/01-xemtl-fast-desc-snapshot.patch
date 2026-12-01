@@ -1,0 +1,479 @@
+--- a/plugin/nvmtl_vk.c
++++ b/plugin/nvmtl_vk.c
+@@ -2730,12 +2730,47 @@
+         nvlog("vk: dirty-only bindings %s (NVMTL_NO_DIRTYONLY=%s)", on ? "ON - unchanged descriptors are copied, unchanged argument-buffer tables skipped" : "OFF", e ? e : "unset"); }
+     return on;
+ }
++static int nvmtl_fastset_on(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        on = access("/private/tmp/xemtl-no-fastset", F_OK) != 0;
++        nvlog("vk: fast descriptor set snapshot %s (sentinel /private/tmp/xemtl-no-fastset)",
++              on ? "ON - dirty buffer copy + contiguous copy ranges + address reuse + 8-slot cache"
++                 : "OFF - baseline per-draw descriptor path");
++    }
++    return on;
++}
++#define NVMTL_SET_CACHE_SLOTS 8u
++typedef struct {
++    VkDescriptorSet set;
++    unsigned set_idx;
++    uint32_t hi;
++    uint32_t dyn;
++    void *tab;
++    void *addr_buf;
++    uint32_t addr_off;
++    uint64_t wmask[4];
++    uint64_t tb[4];
++    uint8_t kind[NVMTL_NBIND];
++    void *h[NVMTL_NBIND];
++    size_t off[NVMTL_NBUF];
++    size_t size[NVMTL_NBUF];
++    uint64_t addr[NVMTL_NBUF];
++    uint32_t tex_bls[NVMTL_NTEX];
++} nvmtl_set_cache_entry;
+ typedef struct { nvmtl_slot s[2][NVMTL_NBIND];
+                  uint8_t dirty[2]; VkDescriptorSet last[2]; unsigned last_idx[2]; uint32_t last_hi[2]; uint64_t lastw[2][4];
+                  uint64_t chg[2][4]; uint64_t texgen[2]; const void *emb_fn[2]; uint64_t emb_gen[2]; uint32_t emb_n[2];
+                  uint64_t emb_key[2][NVMTL_EMB_KEYMAX];
+                  uint32_t lastdyn[2]; void *lasttab[2];
+-                 uint64_t lasttb[2][4]; } nvmtl_bindtable;   /* the texel-buffer mask the last set was written with */
++                 uint64_t lasttb[2][4];   /* the texel-buffer mask the last set was written with */
++                 uint32_t cur_addr_dyn[2]; void *cur_addr_tab[2];
++                 uint8_t addr_dirty[2];
++                 uint8_t stex_hi_dirty[2];
++                 uint8_t cache_next[2];
++                 uint8_t cache_count[2];
++                 nvmtl_set_cache_entry cache[2][NVMTL_SET_CACHE_SLOTS]; } nvmtl_bindtable;
+ 
+ static VkDescriptorSetLayout g_setLayout;
+ #define NVMTL_MAX_POOLS 64
+@@ -3207,12 +3242,19 @@
+     if (!c->table) {
+         c->table = calloc(1, sizeof(nvmtl_bindtable));
+         if (!c->table) { nvlog("vk: out of memory for the binding table"); return -1; }
++        ((nvmtl_bindtable *)c->table)->addr_dirty[0] = 1;
++        ((nvmtl_bindtable *)c->table)->addr_dirty[1] = 1;
+     }
+     nvmtl_bindtable *t = (nvmtl_bindtable *)c->table;
+     nvmtl_slot *sl = &t->s[set][binding];
+     if (sl->kind != kind || sl->h != h || sl->off != off) {
+         t->dirty[set] = 1;
+-        t->chg[set][binding >> 6] |= 1ull << (binding & 63);
++        if ((binding >> 6) < 4)
++            t->chg[set][binding >> 6] |= 1ull << (binding & 63);
++        else
++            t->stex_hi_dirty[set] = 1;
++        if (binding < NVMTL_NBUF + NVMTL_NTEX)
++            t->addr_dirty[set] = 1;
+         if (kind != NVMTL_SLOT_BUF || sl->kind != NVMTL_SLOT_BUF) t->texgen[set]++;
+     }
+     sl->kind = kind; sl->h = h; sl->off = off;
+@@ -3238,7 +3280,11 @@
+     nvmtl_bindtable *t = (nvmtl_bindtable *)c->table;
+     if (t->s[set][index].kind != NVMTL_SLOT_BUF) return -1;
+     if (offset >= t->s[set][index].size) { nvlog("buffer offset %zu exceeds buffer length %zu", offset, t->s[set][index].size); return -1; }
+-    if (t->s[set][index].off != offset) { t->dirty[set] = 1; t->chg[set][index >> 6] |= 1ull << (index & 63); }
++    if (t->s[set][index].off != offset) {
++        t->dirty[set] = 1;
++        t->chg[set][index >> 6] |= 1ull << (index & 63);
++        t->addr_dirty[set] = 1;
++    }
+     t->s[set][index].off = offset;
+     return 0;
+ }
+@@ -3481,12 +3527,29 @@
+ {
+     return nvmtl_snapshot_set_m(c, which, stex_hi, NULL, tb);
+ }
+-#define NVMTL_E78_HAS(m, i) (!(m) || (((m)[(i) >> 6] >> ((i) & 63)) & 1))
++#define NVMTL_E78_HAS(m, i) (!(m) || (((i) < 256u) && (((m)[(i) >> 6] >> ((i) & 63)) & 1)))
+ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint32_t stex_hi, const uint64_t *mask, const uint64_t *tb,
+                                              VkDescriptorSet from, const uint64_t *copym);
+ static VkDescriptorSet nvmtl_snapshot_set_m(nvk_cmdbuf *c, uint32_t which, uint32_t stex_hi, const uint64_t *mask, const uint64_t *tb)
+ { return nvmtl_snapshot_set_md(c, which, stex_hi, mask, tb, VK_NULL_HANDLE, NULL); }
+-#define NVMTL_COPY_HAS(m, i) ((m) && (((m)[(i) >> 6] >> ((i) & 63)) & 1))
++#define NVMTL_COPY_HAS(m, i) ((m) && ((i) < 256u) && (((m)[(i) >> 6] >> ((i) & 63)) & 1))
++static inline void nvmtl_push_copy(VkCopyDescriptorSet *cp, uint32_t *ncp, uint32_t *last_seg,
++                                   VkDescriptorSet from, VkDescriptorSet set, uint32_t i, uint32_t seg)
++{
++    const uint32_t bnum = NVMTL_BINDING_NUMBER(i);
++    if (*ncp > 0 && *last_seg == seg) {
++        VkCopyDescriptorSet *prev = &cp[*ncp - 1];
++        if (prev->srcBinding + prev->descriptorCount == bnum) {
++            prev->descriptorCount++;
++            return;
++        }
++    }
++    cp[(*ncp)++] = (VkCopyDescriptorSet){
++        VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, NULL,
++        from, bnum, 0, set, bnum, 0, 1
++    };
++    *last_seg = seg;
++}
+ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint32_t stex_hi, const uint64_t *mask, const uint64_t *tb,
+                                              VkDescriptorSet from, const uint64_t *copym)
+ {
+@@ -3554,25 +3617,43 @@
+     nvmtl_prof_add(6, _prof_a);
+     const uint64_t _prof_b = mach_absolute_time();
+     VkWriteDescriptorSet w[NVMTL_NBIND];
+-    VkCopyDescriptorSet cp[NVMTL_NBIND]; uint32_t ncp = 0;
++    VkCopyDescriptorSet cp[NVMTL_NBIND]; uint32_t ncp = 0; uint32_t last_cp_seg = UINT32_MAX;
+     if (!from) copym = NULL;
+     VkDescriptorBufferInfo bi[NVMTL_NBIND];
+     VkDescriptorImageInfo  ii[NVMTL_NBIND];
+     VkBufferView tv[NVMTL_NBIND];
+     VkDescriptorBufferInfo addressInfo;
+     if (!g_mutable) tb = NULL;
++    nvmtl_bindtable *t = (nvmtl_bindtable *)c->table;
++    const int fast = nvmtl_fastset_on();
+     uint32_t dyn = 0; void *tab = NULL;
+     if (NVMTL_E78_HAS(mask, NVMTL_ADDRESS_BINDING)) {
+-        if (nvmtl_address_snapshot(c, which, &addressInfo)) { c->skipped++; return VK_NULL_HANDLE; }
+-        // A dynamic-offset table is described from its page start and located per bind, so a set whose other
+-        // descriptors still hold can be bound again with a newer table on the same page (nvmtl_snapshot_set_c).
+-        if (nvmtl_table_ubo()) { dyn = (uint32_t)addressInfo.offset; tab = (void *)addressInfo.buffer; addressInfo.offset = 0; }
++        if (fast && t && which < 2 && !t->addr_dirty[which] && t->cur_addr_tab[which]) {
++            if (nvmtl_table_ubo()) {
++                tab = t->cur_addr_tab[which];
++                dyn = t->cur_addr_dyn[which];
++                addressInfo = (VkDescriptorBufferInfo){ (VkBuffer)tab, 0, NVMTL_TABLE_BYTES };
++            } else {
++                addressInfo = (VkDescriptorBufferInfo){ (VkBuffer)t->cur_addr_tab[which], t->cur_addr_dyn[which], NVMTL_TABLE_BYTES };
++            }
++        } else {
++            if (nvmtl_address_snapshot(c, which, &addressInfo)) { c->skipped++; return VK_NULL_HANDLE; }
++            // A dynamic-offset table is described from its page start and located per bind, so a set whose other
++            // descriptors still hold can be bound again with a newer table on the same page (nvmtl_snapshot_set_c).
++            void *snap_buf = (void *)addressInfo.buffer;
++            uint32_t snap_off = (uint32_t)addressInfo.offset;
++            if (nvmtl_table_ubo()) { dyn = snap_off; tab = snap_buf; addressInfo.offset = 0; }
++            if (t && which < 2) {
++                t->addr_dirty[which] = 0;
++                t->cur_addr_tab[which] = snap_buf;
++                t->cur_addr_dyn[which] = snap_off;
++            }
++        }
+     }
+     if (which < 2) { c->dyn_out[which] = dyn; c->tab_out[which] = tab; }
+     VkDescriptorBufferInfo dummyB = { (VkBuffer)g_dummyBuf.buf, 0, VK_WHOLE_SIZE };
+     VkDescriptorImageInfo  dummyI = { VK_NULL_HANDLE, (VkImageView)g_dummyImg.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+     VkDescriptorImageInfo  dummyS = { g_dummySampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+-    nvmtl_bindtable *t = (nvmtl_bindtable *)c->table;
+     uint32_t nw = 0;
+     for (uint32_t i = 0; i < NVMTL_STEX_BASE; i++) {
+         if (!NVMTL_E78_HAS(mask, i)) continue;
+@@ -3581,7 +3662,10 @@
+         const VkDescriptorBufferInfo *pb = NULL; const VkDescriptorImageInfo *pi = NULL;
+         if (ty == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || ty == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+             if (i == NVMTL_ADDRESS_BINDING) pb = &addressInfo;
+-            else if (sl && sl->kind == NVMTL_SLOT_BUF && (sl->off % NVMTL_SSBO_ALIGN) == 0) {
++            else if (fast && NVMTL_COPY_HAS(copym, i)) {
++                nvmtl_push_copy(cp, &ncp, &last_cp_seg, from, set, i, 0);
++                continue;
++            } else if (sl && sl->kind == NVMTL_SLOT_BUF && (sl->off % NVMTL_SSBO_ALIGN) == 0) {
+                 bi[i] = (VkDescriptorBufferInfo){ (VkBuffer)sl->h, sl->off, VK_WHOLE_SIZE }; pb = &bi[i];
+             } else {
+                 if (sl && sl->kind == NVMTL_SLOT_BUF) { static int said; if (!said++) nvlog("vk: buffer slot %u is bound at offset %zu, not a multiple of %d — reachable only through the address table", i, sl->off, NVMTL_SSBO_ALIGN); }
+@@ -3594,7 +3678,11 @@
+                 w[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, NVMTL_BINDING_NUMBER(i), 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, NULL, NULL, &tv[i] };
+                 continue;
+             }
+-            if (NVMTL_COPY_HAS(copym, i)) { cp[ncp++] = (VkCopyDescriptorSet){ VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, NULL, from, NVMTL_BINDING_NUMBER(i), 0, set, NVMTL_BINDING_NUMBER(i), 0, 1 }; continue; }
++            if (NVMTL_COPY_HAS(copym, i)) {
++                if (fast) nvmtl_push_copy(cp, &ncp, &last_cp_seg, from, set, i, 1);
++                else cp[ncp++] = (VkCopyDescriptorSet){ VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, NULL, from, NVMTL_BINDING_NUMBER(i), 0, set, NVMTL_BINDING_NUMBER(i), 0, 1 };
++                continue;
++            }
+             // A texture slot whose sampled view could not be built is recorded with a null handle. The descriptor
+             // written for it is the dummy image, never the null handle: a null view reads as zero in NVK, and a
+             // debug NVK asserts on any handle that is not a live image view.
+@@ -3604,7 +3692,11 @@
+                 pi = &dummyI;
+             }
+         } else {
+-            if (NVMTL_COPY_HAS(copym, i)) { cp[ncp++] = (VkCopyDescriptorSet){ VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, NULL, from, NVMTL_BINDING_NUMBER(i), 0, set, NVMTL_BINDING_NUMBER(i), 0, 1 }; continue; }
++            if (NVMTL_COPY_HAS(copym, i)) {
++                if (fast) nvmtl_push_copy(cp, &ncp, &last_cp_seg, from, set, i, 2);
++                else cp[ncp++] = (VkCopyDescriptorSet){ VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, NULL, from, NVMTL_BINDING_NUMBER(i), 0, set, NVMTL_BINDING_NUMBER(i), 0, 1 };
++                continue;
++            }
+             // Same for a sampler slot: a sampler state whose VkSampler was never created binds the dummy sampler.
+             if (sl && sl->kind == NVMTL_SLOT_SAMP && sl->h) { ii[i] = (VkDescriptorImageInfo){ (VkSampler)sl->h, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED }; pi = &ii[i]; }
+             else {
+@@ -3623,7 +3715,11 @@
+             w[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set, NVMTL_BINDING_NUMBER(i), 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, NULL, NULL, &tv[i] };
+             continue;
+         }
+-        if (NVMTL_COPY_HAS(copym, i)) { cp[ncp++] = (VkCopyDescriptorSet){ VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, NULL, from, NVMTL_BINDING_NUMBER(i), 0, set, NVMTL_BINDING_NUMBER(i), 0, 1 }; continue; }
++        if (NVMTL_COPY_HAS(copym, i)) {
++            if (fast) nvmtl_push_copy(cp, &ncp, &last_cp_seg, from, set, i, 3);
++            else cp[ncp++] = (VkCopyDescriptorSet){ VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, NULL, from, NVMTL_BINDING_NUMBER(i), 0, set, NVMTL_BINDING_NUMBER(i), 0, 1 };
++            continue;
++        }
+         int bound = sl && sl->kind == NVMTL_SLOT_TEX && sl->h;
+         void *view = bound ? sl->h : g_dummyStex.view;
+         if (!bound) { static int said; if (!said++) nvlog("vk: storage texture %u is declared by the shader (through %u) but nothing writable is bound there — %s", j, stex_hi - 1, view ? "dummy" : "left UNWRITTEN"); }
+@@ -3638,6 +3734,140 @@
+     nvmtl_prof_add(8, _prof_u);
+     return set;
+ }
++static int nvmtl_slot_matches_cache(const nvmtl_slot *sl, const nvmtl_set_cache_entry *e, uint32_t i)
++{
++    if (sl->kind != e->kind[i] || sl->h != e->h[i]) return 0;
++    if (i < NVMTL_NBUF) {
++        if (sl->off != e->off[i] || sl->size != e->size[i] || sl->address != e->addr[i]) return 0;
++    } else if (i < NVMTL_NBUF + NVMTL_NTEX) {
++        if ((uint32_t)sl->size != e->tex_bls[i - NVMTL_NBUF]) return 0;
++    }
++    return 1;
++}
++static VkDescriptorSet nvmtl_cache_lookup(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t which, uint32_t hi,
++                                          const uint64_t *pm, const uint64_t *tb)
++{
++    const uint32_t n = t->cache_count[which];
++    if (!n) return VK_NULL_HANDLE;
++    const uint32_t newest = (t->cache_next[which] + NVMTL_SET_CACHE_SLOTS - 1u) % NVMTL_SET_CACHE_SLOTS;
++    for (uint32_t step = 0; step < n; step++) {
++        const uint32_t idx = (newest + NVMTL_SET_CACHE_SLOTS - step) % NVMTL_SET_CACHE_SLOTS;
++        const nvmtl_set_cache_entry *e = &t->cache[which][idx];
++        if (!e->set || e->set_idx >= c->nsets || (VkDescriptorSet)c->sets[e->set_idx].set != e->set) continue;
++        if (hi > e->hi || memcmp(e->tb, tb, sizeof e->tb) != 0) continue;
++        int covered = 1;
++        for (int k = 0; k < 4; k++) if (pm[k] & ~e->wmask[k]) { covered = 0; break; }
++        if (!covered) continue;
++        int match = 1;
++        for (uint32_t i = 0; i < NVMTL_STEX_BASE; i++) {
++            if (i == NVMTL_ADDRESS_BINDING || !NVMTL_E78_HAS(pm, i)) continue;
++            if (!nvmtl_slot_matches_cache(&t->s[which][i], e, i)) { match = 0; break; }
++        }
++        if (!match) continue;
++        for (uint32_t j = 0; j < hi; j++) {
++            const uint32_t i = NVMTL_STEX_BASE + j;
++            if (!nvmtl_slot_matches_cache(&t->s[which][i], e, i)) { match = 0; break; }
++        }
++        if (!match) continue;
++        uint32_t out_dyn = e->dyn;
++        void *out_tab = e->tab;
++        int addr_still_valid = 1;
++        if (NVMTL_E78_HAS(pm, NVMTL_ADDRESS_BINDING)) {
++            if (nvmtl_table_ubo()) {
++                if (!t->addr_dirty[which] && t->cur_addr_tab[which] && e->tab == t->cur_addr_tab[which]) {
++                    out_dyn = t->cur_addr_dyn[which];
++                    out_tab = t->cur_addr_tab[which];
++                } else {
++                    const nvmtl_address_page *page = (const nvmtl_address_page *)c->address_pages;
++                    if (!e->tab || !page || (c->address_count % NVMTL_TABLES_PER_PAGE) == 0 ||
++                        (void *)page->buffer.buf != e->tab)
++                        continue;
++                    VkDescriptorBufferInfo ai;
++                    if (nvmtl_address_snapshot(c, which, &ai)) continue;
++                    out_dyn = (uint32_t)ai.offset;
++                    out_tab = (void *)ai.buffer;
++                    t->addr_dirty[which] = 0;
++                    t->cur_addr_tab[which] = out_tab;
++                    t->cur_addr_dyn[which] = out_dyn;
++                }
++            } else {
++                if (t->addr_dirty[which] || !t->cur_addr_tab[which] ||
++                    e->addr_buf != t->cur_addr_tab[which] || e->addr_off != t->cur_addr_dyn[which])
++                    continue;
++            }
++        } else if (NVMTL_E78_HAS(e->wmask, NVMTL_ADDRESS_BINDING)) {
++            addr_still_valid = !t->addr_dirty[which] && t->cur_addr_tab[which] &&
++                               e->addr_buf == t->cur_addr_tab[which] &&
++                               (nvmtl_table_ubo() ? e->dyn : e->addr_off) == t->cur_addr_dyn[which];
++        }
++        c->dyn_out[which] = out_dyn;
++        c->tab_out[which] = out_tab;
++        t->last[which] = e->set;
++        t->last_idx[which] = e->set_idx;
++        t->last_hi[which] = e->hi;
++        memcpy(t->lastw[which], e->wmask, sizeof e->wmask);
++        if (!addr_still_valid)
++            t->lastw[which][NVMTL_ADDRESS_BINDING >> 6] &= ~(1ull << (NVMTL_ADDRESS_BINDING & 63));
++        memcpy(t->lasttb[which], e->tb, sizeof e->tb);
++        t->lastdyn[which] = out_dyn;
++        t->lasttab[which] = out_tab;
++        memset(t->chg[which], 0, sizeof t->chg[which]);
++        t->dirty[which] = 0;
++        t->stex_hi_dirty[which] = 0;
++        for (uint32_t i = 0; i < NVMTL_STEX_BASE; i++) {
++            if (i == NVMTL_ADDRESS_BINDING || !NVMTL_E78_HAS(e->wmask, i)) continue;
++            if (!nvmtl_slot_matches_cache(&t->s[which][i], e, i)) {
++                t->chg[which][i >> 6] |= 1ull << (i & 63);
++                t->dirty[which] = 1;
++            }
++        }
++        for (uint32_t j = 0; j < e->hi; j++) {
++            const uint32_t i = NVMTL_STEX_BASE + j;
++            if (!nvmtl_slot_matches_cache(&t->s[which][i], e, i)) {
++                if ((i >> 6) < 4) t->chg[which][i >> 6] |= 1ull << (i & 63);
++                else t->stex_hi_dirty[which] = 1;
++                t->dirty[which] = 1;
++            }
++        }
++        nvmtl_enc78_count(E78C_SETREUSE, 1);
++        return e->set;
++    }
++    return VK_NULL_HANDLE;
++}
++static void nvmtl_cache_store(nvmtl_bindtable *t, uint32_t which, VkDescriptorSet s, unsigned set_idx,
++                              uint32_t hi, const uint64_t *m, const uint64_t *tb, uint32_t dyn, void *tab)
++{
++    uint32_t slot = t->cache_next[which];
++    t->cache_next[which] = (uint8_t)((slot + 1u) % NVMTL_SET_CACHE_SLOTS);
++    if (t->cache_count[which] < NVMTL_SET_CACHE_SLOTS) t->cache_count[which]++;
++    nvmtl_set_cache_entry *e = &t->cache[which][slot];
++    e->set = s;
++    e->set_idx = set_idx;
++    e->hi = hi;
++    e->dyn = dyn;
++    e->tab = tab;
++    if (NVMTL_E78_HAS(m, NVMTL_ADDRESS_BINDING)) {
++        e->addr_buf = t->cur_addr_tab[which];
++        e->addr_off = t->cur_addr_dyn[which];
++    } else {
++        e->addr_buf = NULL;
++        e->addr_off = 0;
++    }
++    memcpy(e->wmask, m, sizeof e->wmask);
++    memcpy(e->tb, tb, sizeof e->tb);
++    for (uint32_t i = 0; i < NVMTL_NBIND; i++) {
++        e->kind[i] = t->s[which][i].kind;
++        e->h[i] = t->s[which][i].h;
++    }
++    for (uint32_t i = 0; i < NVMTL_NBUF; i++) {
++        e->off[i] = t->s[which][i].off;
++        e->size[i] = t->s[which][i].size;
++        e->addr[i] = t->s[which][i].address;
++    }
++    for (uint32_t i = 0; i < NVMTL_NTEX; i++) {
++        e->tex_bls[i] = (uint32_t)t->s[which][NVMTL_NBUF + i].size;
++    }
++}
+ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const nvk_pipeline *p)
+ {
+     NVMTL_PROF(1);
+@@ -3652,9 +3882,11 @@
+     // ~60k sets a second).
+     static const uint64_t notb[4] = { 0, 0, 0, 0 };
+     const uint64_t *tb = p->tbany ? p->tbm[which] : notb;
++    const int fast = nvmtl_fastset_on();
+     const int sametb = !memcmp(t->lasttb[which], tb, sizeof notb);
+     int live = sametb && t->last[which] && !t->dirty[which] && t->last_idx[which] < c->nsets
+-               && (VkDescriptorSet)c->sets[t->last_idx[which]].set == t->last[which];
++               && (VkDescriptorSet)c->sets[t->last_idx[which]].set == t->last[which]
++               && (!fast || !t->addr_dirty[which] || !NVMTL_E78_HAS(pm, NVMTL_ADDRESS_BINDING));
+     if (live && hi <= t->last_hi[which]) {
+         int covered = 1;
+         for (int k = 0; k < 4; k++) if (pm[k] & ~t->lastw[which][k]) covered = 0;
+@@ -3668,8 +3900,9 @@
+     // what changed is the table. On the same table page that is a new dynamic offset, not a new set.
+     const int was = sametb && t->last[which] && t->dirty[which] && t->last_idx[which] < c->nsets
+                     && (VkDescriptorSet)c->sets[t->last_idx[which]].set == t->last[which];
+-    if (was && nvmtl_table_ubo() && hi <= t->last_hi[which] && !(pm[0] & 0xffffffffull)
+-        && !(t->chg[which][0] >> 32) && !t->chg[which][1] && !t->chg[which][2] && !t->chg[which][3]) {
++    if (was && nvmtl_table_ubo() && hi <= t->last_hi[which]
++        && !t->stex_hi_dirty[which] && !(t->chg[which][0] >> 32) && !t->chg[which][1] && !t->chg[which][2] && !t->chg[which][3]
++        && (fast ? ((t->chg[which][0] & pm[0] & 0xffffffffull) == 0) : !(pm[0] & 0xffffffffull))) {
+         int covered = 1;
+         for (int k = 0; k < 4; k++) if (pm[k] & ~t->lastw[which][k]) covered = 0;
+         const int table = NVMTL_E78_HAS(pm, NVMTL_ADDRESS_BINDING);
+@@ -3678,13 +3911,23 @@
+                                         && (void *)page->buffer.buf == t->lasttab[which]);
+         VkDescriptorBufferInfo ai;
+         if (covered && samePage && (!table || !nvmtl_address_snapshot(c, which, &ai))) {
+-            if (table) t->lastdyn[which] = (uint32_t)ai.offset;
+-            t->dirty[which] = 0; memset(t->chg[which], 0, sizeof t->chg[which]);
++            if (table) {
++                t->lastdyn[which] = (uint32_t)ai.offset;
++                t->addr_dirty[which] = 0;
++                t->cur_addr_tab[which] = (void *)ai.buffer;
++                t->cur_addr_dyn[which] = (uint32_t)ai.offset;
++            }
++            if (fast) t->lastw[which][0] &= ~(t->chg[which][0] & 0xffffffffull);
++            t->dirty[which] = 0; memset(t->chg[which], 0, sizeof t->chg[which]); t->stex_hi_dirty[which] = 0;
+             c->dyn_out[which] = t->lastdyn[which]; c->tab_out[which] = t->lasttab[which];
+             nvmtl_enc78_count(E78C_SETREUSE, 1);
+             return t->last[which];
+         }
+     }
++    if (fast) {
++        VkDescriptorSet cached = nvmtl_cache_lookup(c, t, which, hi, pm, tb);
++        if (cached) return cached;
++    }
+     uint64_t m[4];
+     for (int k = 0; k < 4; k++) m[k] = pm[k] | (live ? t->lastw[which][k] : 0);
+     if (live && t->last_hi[which] > hi) hi = t->last_hi[which];
+@@ -3692,9 +3935,7 @@
+     // A dirty set: only the t->chg[which] bindings moved since the last snapshot (Apple's compositor rebinds a
+     // handful of textures/samplers between draws) while the mask is usually every binding the translator knows,
+     // so a rebuild writes ~190 descriptors for a draw that changed three of them. Copy the unchanged descriptors
+-    // from the previous set and write only the changed and the new ones. Buffer slots are always written by the
+-    // writer below (the address-table page may have moved), so the copy mask only takes effect on texture,
+-    // sampler and storage-texture bindings - exactly the ones whose descriptor content is frozen in the old set.
++    // from the previous set and write only the changed and the new ones.
+     static int setcopy = -1;
+     if (setcopy < 0) {
+         setcopy = access("/private/tmp/xemtl-no-setcopy", F_OK) != 0;
+@@ -3722,13 +3963,16 @@
+         for (int k = 0; k < 4; k++) cm[k] &= ~t->chg[which][k] & m[k];
+         nvmtl_enc78_count(E78C_SETCOPY, 1);
+     }
++    if (fast && from) cm[NVMTL_ADDRESS_BINDING >> 6] &= ~(1ull << (NVMTL_ADDRESS_BINDING & 63));
+     VkDescriptorSet s = nvmtl_snapshot_set_md(c, which, hi, m, p->tbany ? tb : NULL, from, from ? cm : NULL);
+     if (!s) return s;
+     t->last[which] = s; t->last_idx[which] = c->nsets - 1; t->last_hi[which] = hi; t->dirty[which] = 0;
+     memcpy(t->lasttb[which], tb, sizeof notb);
+     t->lastdyn[which] = c->dyn_out[which]; t->lasttab[which] = c->tab_out[which];
+     memset(t->chg[which], 0, sizeof t->chg[which]);
++    t->stex_hi_dirty[which] = 0;
+     memcpy(t->lastw[which], m, sizeof m);
++    if (fast) nvmtl_cache_store(t, which, s, t->last_idx[which], hi, m, tb, t->lastdyn[which], t->lasttab[which]);
+     nvmtl_enc78_count(E78C_SETNEW, 1);
+     return s;
+ }
+@@ -3739,7 +3983,11 @@
+     if (!b || !b->buf || offset >= b->size) { nvlog("bind buffer: offset %zu outside length %zu", offset, b ? b->size : 0); return -1; }
+     int r = nvmtl_bind_slot(c, set, index, NVMTL_SLOT_BUF, b->buf, offset);
+     if (!r) { nvmtl_bindtable *t = (nvmtl_bindtable *)c->table; nvmtl_slot *sl = &t->s[set][index]; uint64_t a = nvmtl_vk_buffer_address(b);
+-              if (sl->size != b->size || sl->address != a) t->dirty[set] = 1;
++              if (sl->size != b->size || sl->address != a) {
++                  t->dirty[set] = 1;
++                  t->chg[set][index >> 6] |= 1ull << (index & 63);
++                  t->addr_dirty[set] = 1;
++              }
+               sl->size = b->size; sl->address = a; }
+     return r;
+ }
+@@ -3763,10 +4011,11 @@
+     if (!k) snprintf(out, cap, " (none)");
+     return k;
+ }
++int nvmtl_vk_bind_texture_view(nvk_cmdbuf *c, uint32_t set, uint32_t index, void *view);
+ int nvmtl_vk_bind_texture(nvk_cmdbuf *c, uint32_t set, uint32_t index, nvk_image *img)
+ {
+     if (index >= NVMTL_NTEX) { nvlog("bind texture: index %u is outside [0,%d)", index, NVMTL_NTEX); return -1; }
+-    return nvmtl_bind_slot(c, set, NVMTL_NBUF + index, NVMTL_SLOT_TEX, img->view, 0);
++    return nvmtl_vk_bind_texture_view(c, set, index, img ? img->view : NULL);
+ }
+ int nvmtl_vk_bind_sampler(nvk_cmdbuf *c, uint32_t set, uint32_t index, nvk_sampler *s)
+ {
+@@ -8043,7 +8292,13 @@
+     const nvmtl_slot *was = (c->table && set < 2) ? &((nvmtl_bindtable *)c->table)->s[set][NVMTL_NBUF + index] : NULL;
+     const int same = was && was->kind == NVMTL_SLOT_TEX && was->h == view;
+     int r = nvmtl_bind_slot(c, set, NVMTL_NBUF + index, NVMTL_SLOT_TEX, view, 0);
+-    if (!r && !same && c->table && set < 2) { extern uint32_t nvmtl_bl_slot(void *); ((nvmtl_bindtable *)c->table)->s[set][NVMTL_NBUF + index].size = view ? nvmtl_bl_slot(view) : 0; }
++    if (!r && !same && c->table && set < 2) {
++        extern uint32_t nvmtl_bl_slot(void *);
++        nvmtl_bindtable *bt = (nvmtl_bindtable *)c->table;
++        size_t bls = view ? nvmtl_bl_slot(view) : 0;
++        if (bt->s[set][NVMTL_NBUF + index].size != bls) bt->addr_dirty[set] = 1;
++        bt->s[set][NVMTL_NBUF + index].size = bls;
++    }
+     return r;
+ }
+ int nvmtl_vk_bind_storage_view(nvk_cmdbuf *c, uint32_t set, uint32_t index, void *view)

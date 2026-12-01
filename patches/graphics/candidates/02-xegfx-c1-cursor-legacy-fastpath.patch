@@ -1,0 +1,32 @@
+--- a/gpu/xkpi/src/i915/xg_display_hook.c
++++ b/gpu/xkpi/src/i915/xg_display_hook.c
+@@ -2227,6 +2227,7 @@
+ 	const struct drm_display_mode *mode;
+ 	unsigned long long pa = 0;
+ 	void *kva = NULL;
++	u64 t0 = ktime_get_ns();
+ 	char line[160];
+ 	int ret;
+ 
+@@ -2263,6 +2264,8 @@
+ 	drm_modeset_acquire_init(&ctx, 0);
+ 	state->acquire_ctx = &ctx;
+ 	to_intel_atomic_state(state)->internal = true;
++	if (!gXgKmsJoined)
++		state->legacy_cursor_update = true;
+ retry:
+ 	ps = drm_atomic_get_plane_state(state, crtc->base.cursor);
+ 	if (IS_ERR(ps)) {
+@@ -2294,8 +2297,10 @@
+ 		gXgCurCtl[1] = gXgKmsJoined ? intel_de_read(display, XG_CUR_CTL(1)) : 0;
+ 	}
+ 	drm_framebuffer_put(fb);	/* on success the committed plane state holds its own reference */
+-	snprintf(line, sizeof(line), "kms: C1 cursor plane %s: %d, CUR_CTL A 0x%x B 0x%x, our buffer at GGTT 0x%llx",
+-	    ret == 0 ? "enabled" : "refused", ret, gXgCurCtl[0], gXgCurCtl[1], gXgCurGgtt);
++	snprintf(line, sizeof(line), "kms: C1 cursor plane %s: %d in %llu us, CUR_CTL A 0x%x B 0x%x, our buffer at GGTT 0x%llx",
++	    ret == 0 ? "enabled" : "refused", ret,
++	    (unsigned long long)((ktime_get_ns() - t0) / 1000),
++	    gXgCurCtl[0], gXgCurCtl[1], gXgCurGgtt);
+ 	xg_disp_line(display, line);
+ 	if (ret == 0 && (gXgCurCtl[0] == 0 || (gXgKmsJoined && gXgCurCtl[1] == 0)))
+ 		ret = -ENODEV;	/* i915 did not turn it on where we need it */

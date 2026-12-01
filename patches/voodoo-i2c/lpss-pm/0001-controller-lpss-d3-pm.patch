@@ -1,0 +1,112 @@
+--- a/VoodooI2CPCIController.cpp
++++ b/VoodooI2CPCIController.cpp
+@@ -55,8 +55,10 @@
+     } else {
+         if (!physical_device.awake) {
+             configurePCI();
+-            if (mapMemory() != kIOReturnSuccess)
++            if (mapMemory() != kIOReturnSuccess) {
+                 IOLog("%s::%s Could not map memory\n", getName(), physical_device.name);
++                return kIOPMAckImplied;
++            }
+             skylakeLPSSResetHack();
+ 
+             physical_device.awake = true;
+--- a/VoodooI2CPCIController.hpp
++++ b/VoodooI2CPCIController.hpp
+@@ -45,10 +45,10 @@
+ 
+     IOReturn getACPIDevice();
+ 
+-    /* @inherit */
+-
++ protected:
+     IOReturn setPowerState(unsigned long whichState, IOService * whatDevice);
+ 
++ private:
+     /* Skylake LPSS Reset Hack
+      *
+      * Brings the controller out from reset. We do this here instead of in the driver in order to avoid having to check
+--- a/VoodooI2CPCILakeController.cpp
++++ b/VoodooI2CPCILakeController.cpp
+@@ -13,6 +13,26 @@
+ void VoodooI2CPCILakeController::configurePCI() {
+     IOLog("%s::%s Set PCI power state D0\n", getName(), physical_device.name);
+     auto pci_device = physical_device.pci_device;
++    if (pci_device->configRead32(kIOPCIConfigVendorID) == 0x77788086) {
++        UInt8 cap = 0;
++        pci_device->findPCICapability(kIOPCIPowerManagementCapability, &cap);
++        if (cap) {
++            const UInt16 pmcsr = pci_device->configRead16(cap + 4);
++            if (pmcsr != 0xffff && (pmcsr & kPCIPMCSPowerStateMask)) {
++                // PME status is write-one-to-clear. Preserve a pending PME.
++                pci_device->configWrite16(cap + 4, pmcsr & ~(0x8000 | kPCIPMCSPowerStateMask));
++                IOSleep(10);
++            }
++            IOReturn ret = pci_device->enablePCIPowerManagement(kPCIPMCSPowerStateD3);
++            setProperty("ArrowLakePCIPMResult", static_cast<UInt32>(ret), 32);
++            arrowLakePM = ret == kIOReturnSuccess;
++            if (arrowLakePM) {
++                pci_device->setMemoryEnable(true);
++                pci_device->setBusMasterEnable(true);
++                return;
++            }
++        }
++    }
+     pci_device->enablePCIPowerManagement(kPCIPMCSPowerStateD0);
+ 
+     /* Apply Forcing D0 patch which modify 0x80 below to your findings.
+@@ -27,3 +47,36 @@
+     pci_device->setBusMasterEnable(true);
+     pci_device->setMemoryEnable(true);
+ }
++
++IOReturn VoodooI2CPCILakeController::setPowerState(unsigned long state, IOService *device) {
++    if (device != this || !arrowLakePM)
++        return VoodooI2CPCIController::setPowerState(state, device);
++
++    // Child devices have quiesced the DesignWare bus before parent power-off.
++    if (state == 0 && physical_device.awake && physical_device.mmap) {
++        savedReset = readRegister(LPSS_PRIV + LPSS_PRIV_RESETS);
++        if (savedReset != 0xffffffff) {
++            savedActiveLTR = readRegister(LPSS_PRIV + 0x10);
++            savedIdleLTR = readRegister(LPSS_PRIV + 0x14);
++            savedRemapLow = readRegister(LPSS_PRIV + 0x40);
++            savedRemapHigh = readRegister(LPSS_PRIV + 0x44);
++            contextValid = true;
++            writeRegister(0, LPSS_PRIV + LPSS_PRIV_RESETS);
++            (void)readRegister(LPSS_PRIV + LPSS_PRIV_RESETS);
++        }
++    }
++
++    IOReturn ack = VoodooI2CPCIController::setPowerState(state, device);
++    if (state != 0 && contextValid && physical_device.awake && physical_device.mmap) {
++        // The parent has restored D0, remapped BAR0 and deasserted reset.
++        writeRegister(savedRemapLow, LPSS_PRIV + 0x40);
++        writeRegister(savedRemapHigh, LPSS_PRIV + 0x44);
++        writeRegister(savedActiveLTR, LPSS_PRIV + 0x10);
++        writeRegister(savedIdleLTR, LPSS_PRIV + 0x14);
++        writeRegister(savedReset, LPSS_PRIV + LPSS_PRIV_RESETS);
++        (void)readRegister(LPSS_PRIV + LPSS_PRIV_RESETS);
++        contextValid = false;
++        setProperty("ArrowLakeLPSSContextRestored", kOSBooleanTrue);
++    }
++    return ack;
++}
+--- a/VoodooI2CPCILakeController.hpp
++++ b/VoodooI2CPCILakeController.hpp
+@@ -21,5 +21,14 @@
+ 
+  private:
+     void configurePCI() APPLE_KEXT_OVERRIDE;
++    IOReturn setPowerState(unsigned long state, IOService *device) override;
++
++    bool arrowLakePM = false;
++    bool contextValid = false;
++    UInt32 savedReset = 0;
++    UInt32 savedActiveLTR = 0;
++    UInt32 savedIdleLTR = 0;
++    UInt32 savedRemapLow = 0;
++    UInt32 savedRemapHigh = 0;
+ };
+ #endif /* VoodooI2CPCILakeController_hpp */

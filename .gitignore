@@ -1,0 +1,14 @@
+# 编译与本地临时产物
+*.aml
+*.o
+*.dylib
+*.bak
+build/
+__pycache__/
+*.pyc
+.DS_Store
+
+# 本地诊断与日志输出（切勿提交包含本机序列号或日志的采集报告）
+deepidle-check-*.txt
+wake-report-*.txt
+sleep-power-*.log

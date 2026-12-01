@@ -1,0 +1,83 @@
+--- a/VoodooI2CHIDDevice.cpp
++++ b/VoodooI2CHIDDevice.cpp
+@@ -301,14 +301,18 @@
+ }
+ 
+ IOReturn VoodooI2CHIDDevice::resetHIDDeviceGated() {
+-    setHIDPowerState(kVoodooI2CStateOn);
++    IOReturn result = setHIDPowerState(kVoodooI2CStateOn);
++    if (goodixFixEnabled && result != kIOReturnSuccess)
++        return result;
+ 
+     VoodooI2CHIDDeviceCommand command;
+     command.c.reg = hid_descriptor.wCommandRegister;
+     command.c.opcode = 0x01;
+     command.c.report_type_id = 0;
+ 
+-    api->writeI2C(command.data, 4);
++    result = api->writeI2C(command.data, 4);
++    if (goodixFixEnabled && result != kIOReturnSuccess)
++        return result;
+ 
+     if (quirks & I2C_HID_QUIRK_NO_IRQ_AFTER_RESET) {
+         IOSleep(100);
+@@ -425,9 +429,49 @@
+     }
+ }
+ 
++IOReturn VoodooI2CHIDDevice::transitionGoodixPower(void *on) {
++    // The gate serializes IRQ reports with power commands. Reset acknowledgements
++    // are still consumed while ordinary input is suppressed.
++    if ((on != nullptr) == awake)
++        return kIOReturnSuccess;
++
++    ready_for_input = false;
++    goodixHistory.valid = false;
++    IOReturn result;
++    if (!on) {
++        stopInterrupt();
++        result = setHIDPowerState(kVoodooI2CStateOff);
++        awake = false;
++        setProperty("GoodixSleepResult", static_cast<UInt32>(result), 32);
++        return result;
++    }
++
++    awake = true;
++    startInterrupt();
++    if (quirks & I2C_HID_QUIRK_RESET_ON_RESUME) {
++        result = resetHIDDeviceGated();
++    } else {
++        result = setHIDPowerState(kVoodooI2CStateOn);
++        if (result != kIOReturnSuccess)
++            result = resetHIDDeviceGated();
++    }
++    ready_for_input = result == kIOReturnSuccess;
++    if (!ready_for_input) {
++        stopInterrupt();
++        awake = false;
++    }
++    setProperty("GoodixWakeResult", static_cast<UInt32>(result), 32);
++    return result;
++}
++
+ IOReturn VoodooI2CHIDDevice::setPowerState(unsigned long whichState, IOService* whatDevice) {
+     if (whatDevice != this)
+         return kIOReturnInvalid;
++    if (goodixFixEnabled) {
++        command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this,
++            &VoodooI2CHIDDevice::transitionGoodixPower), whichState ? this : nullptr);
++        return kIOPMAckImplied;
++    }
+     if (whichState == 0) {
+         if (awake) {
+             setHIDPowerState(kVoodooI2CStateOff);
+--- a/VoodooI2CHIDDevice.hpp
++++ b/VoodooI2CHIDDevice.hpp
+@@ -296,6 +296,7 @@
+     GoodixReportFix goodixHistory{};
+     UInt32 goodixCorrections = 0;
+     bool goodixFixEnabled = false;
++    IOReturn transitionGoodixPower(void *on);
+ 
+     /* Queries the I2C-HID device for an input report
+      *

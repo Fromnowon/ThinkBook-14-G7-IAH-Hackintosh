@@ -1,0 +1,76 @@
+--- a/VoodooI2CHID/VoodooI2CHIDDevice.hpp
++++ b/VoodooI2CHID/VoodooI2CHIDDevice.hpp
+@@ -18,6 +18,7 @@
+ #include <IOKit/hid/IOHIDDevice.h>
+ #include <IOKit/hid/IOHIDElement.h>
+ #include "../../../Dependencies/helpers.hpp"
++#include "GoodixReportFix.hpp"
+ 
+ #define INTERRUPT_SIMULATOR_TIMEOUT 5
+ #define INTERRUPT_SIMULATOR_TIMEOUT_BUSY 2
+@@ -292,6 +293,9 @@
+     bool* reset_event;
+     bool is_interrupt_started = false;
+     UInt32 quirks = 0;
++    GoodixReportFix goodixHistory{};
++    UInt32 goodixCorrections = 0;
++    bool goodixFixEnabled = false;
+ 
+     /* Queries the I2C-HID device for an input report
+      *
+--- a/VoodooI2CHID/VoodooI2CHIDDevice.cpp
++++ b/VoodooI2CHID/VoodooI2CHIDDevice.cpp
+@@ -124,11 +124,17 @@
+     IOReturn ret;
+     unsigned char* report = (unsigned char *)IOMalloc(hid_descriptor.wMaxInputLength);
+ 
+-    api->readI2C(report, hid_descriptor.wMaxInputLength);
++    if (!report) return;
++    if (api->readI2C(report, hid_descriptor.wMaxInputLength) != kIOReturnSuccess) {
++        goodixHistory.valid = false;
++        IOFree(report, hid_descriptor.wMaxInputLength);
++        return;
++    }
+ 
+     int return_size = report[0] | report[1] << 8;
+ 
+     if (!return_size) {
++        goodixHistory.valid = false;
+         // IOLog("%s::%s Device sent a 0-length report\n", getName(), name);
+         command_gate->commandWakeup(&reset_event);
+         goto exit;
+@@ -137,12 +143,22 @@
+     if (!ready_for_input)
+         goto exit;
+ 
+-    if (return_size > hid_descriptor.wMaxInputLength) {
++    if (return_size < 3 || return_size > hid_descriptor.wMaxInputLength) {
++        goodixHistory.valid = false;
+         // IOLog("%s: Incomplete report %d/%d\n", getName(), hid_descriptor.wMaxInputLength, return_size);
+         goto exit;
+     }
+ 
++    if (goodixFixEnabled) {
++        AbsoluteTime now;
++        UInt64 ns;
++        clock_get_uptime(&now);
++        absolutetime_to_nanoseconds(now, &ns);
++        if (goodixHistory.apply(report+2, return_size-2, ns))
++            setProperty("GoodixCoordinateCorrections", ++goodixCorrections, 32);
++    }
+     buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, return_size);
++    if (!buffer) goto exit;
+     buffer->writeBytes(0, report + 2, return_size - 2);
+ 
+     ret = handleReport(buffer, kIOHIDReportTypeInput);
+@@ -506,6 +522,10 @@
+     if (!super::start(provider))
+         return false;
+ 
++    goodixFixEnabled = hid_descriptor.wVendorID == 0x27c6 && hid_descriptor.wProductID == 0x01e9 &&
++                       hid_descriptor.wVersionID == 0x0203 && hid_descriptor.wReportDescLength == 766 &&
++                       hid_descriptor.wMaxInputLength == 42;
++    if (goodixFixEnabled) setProperty("GoodixCoordinateCorrections", 0ULL, 32);
+     ready_for_input = true;
+ 
+     setProperty("VoodooI2CServices Supported", kOSBooleanTrue);

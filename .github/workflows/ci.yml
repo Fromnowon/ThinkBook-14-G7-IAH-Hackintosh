@@ -1,0 +1,97 @@
+name: Repo Source & Build Gate
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify repo structure, config determinism, safety rules & links
+        run: python3 scripts/verify_repo.py
+
+      - name: Install ACPICA (iasl) & compile all custom ACPI tables
+        run: |
+          brew install acpica
+          mkdir -p /tmp/acpi-out /tmp/acpi-exp-out
+          for f in acpi/*.dsl; do
+            echo "Compiling $f..."
+            iasl -ve -p "/tmp/acpi-out/$(basename "${f%.dsl}.aml")" "$f"
+          done
+          for f in acpi/experimental/*.dsl; do
+            echo "Compiling experimental $f..."
+            iasl -ve -p "/tmp/acpi-exp-out/$(basename "${f%.dsl}.aml")" "$f"
+          done
+
+      - name: Validate config/config.plist with official OpenCore 1.0.8 ocvalidate
+        run: |
+          curl -fsSL -o /tmp/oc.zip "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip"
+          unzip -q /tmp/oc.zip "Utilities/ocvalidate/ocvalidate" -d /tmp/oc
+          chmod +x /tmp/oc/Utilities/ocvalidate/ocvalidate
+          OUT=$(/tmp/oc/Utilities/ocvalidate/ocvalidate config/config.plist)
+          echo "$OUT"
+          echo "$OUT" | grep -q "No issues found"
+
+      - name: Build ThinkBookECWake.kext & compile GoodixReportFix unit harness
+        run: |
+          git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git /tmp/MacKernelSDK
+          git -C /tmp/MacKernelSDK fetch --depth 1 origin a2ba595 || true
+          git -C /tmp/MacKernelSDK checkout a2ba595 || true
+          MAC_KERNEL_SDK=/tmp/MacKernelSDK OUT_DIR=/tmp/kext-out bash kexts/ThinkBookECWake/build.sh
+          clang++ -std=c++14 -Wall -Wextra -Werror -Ipatches/voodoo-i2c/goodix-hid patches/voodoo-i2c/goodix-hid/replay.cpp -o /tmp/goodix-replay
+          python3 - <<'PY'
+          import subprocess, tempfile
+          from pathlib import Path
+          test_src = r'''
+          #include "GoodixReportFix.hpp"
+          #include <cassert>
+          int main() {
+              GoodixReportFix s{};
+              unsigned char p[40] = {4, 3, 0xe0, 7, 0x51, 3};
+              p[38] = 1;
+              assert(!s.apply(p, 40, 1));
+              p[3] = 0;
+              assert(s.apply(p, 40, 6000001) == 1 && p[3] == 7);
+              return 0;
+          }
+          '''
+          with tempfile.TemporaryDirectory() as d:
+              cpp = Path(d) / "unit.cpp"
+              binf = Path(d) / "unit"
+              cpp.write_text(test_src, encoding="utf-8")
+              subprocess.run(["clang++", "-std=c++14", "-Wall", "-Wextra", "-Werror", "-Ipatches/voodoo-i2c/goodix-hid", str(cpp), "-o", str(binf)], check=True)
+              subprocess.run([str(binf)], check=True)
+          print("GoodixReportFix boundary unit test PASSED")
+          PY
+
+      - name: Check upstream patch applicability (IntelMausiEthernet & Eric-AirportItlwm)
+        run: |
+          mkdir -p /tmp/upstream-check
+          git clone https://github.com/Mieze/IntelMausiEthernet.git /tmp/upstream-check/i219
+          git -C /tmp/upstream-check/i219 checkout b50f9d21837874d58592b9fcf7d06b68688c89af
+          git -C /tmp/upstream-check/i219 apply --check "$GITHUB_WORKSPACE/patches/i219-v/0001-i219-v24-k1-phy-s0ix-v4.patch"
+
+          git clone https://github.com/Ersiter/Eric-AirportItlwm.git /tmp/upstream-check/be200
+          git -C /tmp/upstream-check/be200 checkout 8abe57119878559506af6cddb4bb5416299ffee0
+          git -C /tmp/upstream-check/be200 apply --check "$GITHUB_WORKSPACE/patches/be200/0001-25A354-scan.patch"
+          git -C /tmp/upstream-check/be200 apply "$GITHUB_WORKSPACE/patches/be200/0001-25A354-scan.patch"
+          git -C /tmp/upstream-check/be200 apply --check "$GITHUB_WORKSPACE/patches/be200/0002-25A354-infra-protocol.patch"
+          git -C /tmp/upstream-check/be200 apply "$GITHUB_WORKSPACE/patches/be200/0002-25A354-infra-protocol.patch"
+          git -C /tmp/upstream-check/be200 apply --check "$GITHUB_WORKSPACE/patches/be200/0003-25A354-oui-and-assoc-state.patch"
+          echo "All pinned network patches apply cleanly!"
+
+      - name: Upload built ThinkBookECWake.kext artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ThinkBookECWake-kext
+          path: /tmp/kext-out/ThinkBookECWake.kext

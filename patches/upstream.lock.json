@@ -1,0 +1,109 @@
+{
+  "target": {
+    "model": "Lenovo ThinkBook 14 G7+ IAH (21TK)",
+    "bios": "R6CN24WW",
+    "os": "macOS Tahoe 26.0 (25A354)",
+    "platform": "Arrow Lake-H (Core Ultra 9 285H / Arc 140T)"
+  },
+  "dependencies": {
+    "OpenCorePkg": {
+      "url": "https://github.com/acidanthera/OpenCorePkg.git",
+      "ref": "1.0.8"
+    },
+    "MacKernelSDK": {
+      "url": "https://github.com/acidanthera/MacKernelSDK.git",
+      "ref": "a2ba595"
+    },
+    "S0ixStandby": {
+      "url": "https://github.com/labrouss/S0ixStandby.git",
+      "ref": "v0.5.15"
+    },
+    "IntelMausiEthernet": {
+      "url": "https://github.com/Mieze/IntelMausiEthernet.git",
+      "commit": "b50f9d21837874d58592b9fcf7d06b68688c89af",
+      "patches": [
+        {
+          "file": "patches/i219-v/0001-i219-v24-k1-phy-s0ix-v4.patch",
+          "status": "production"
+        }
+      ]
+    },
+    "Eric-AirportItlwm": {
+      "url": "https://github.com/Ersiter/Eric-AirportItlwm.git",
+      "commit": "8abe57119878559506af6cddb4bb5416299ffee0",
+      "patches": [
+        {
+          "file": "patches/be200/0001-25A354-scan.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/be200/0002-25A354-infra-protocol.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/be200/0003-25A354-oui-and-assoc-state.patch",
+          "status": "production"
+        }
+      ]
+    },
+    "VoodooI2C": {
+      "url": "https://github.com/VoodooI2C/VoodooI2C.git",
+      "ref": "2.9.1",
+      "submodules": {
+        "VoodooGPIO": {
+          "url": "https://github.com/VoodooI2C/VoodooGPIO.git",
+          "commit": "733dc8"
+        },
+        "VoodooI2CHID": {
+          "url": "https://github.com/VoodooI2C/VoodooI2CHID.git",
+          "commit": "a478fd6"
+        }
+      },
+      "patches": [
+        {
+          "file": "patches/voodoo-i2c/lpss-pm/0001-controller-lpss-d3-pm.patch",
+          "apply_dir": "VoodooI2C/VoodooI2CController/PCI",
+          "status": "production"
+        },
+        {
+          "file": "patches/voodoo-i2c/gpio-intc105e/0001-voodoogpio-intel.patch",
+          "apply_dir": "Dependencies/VoodooGPIO",
+          "status": "production"
+        },
+        {
+          "file": "patches/voodoo-i2c/goodix-hid/0001-device.patch",
+          "apply_dir": "VoodooI2C Satellites/VoodooI2CHID",
+          "status": "production"
+        },
+        {
+          "file": "patches/voodoo-i2c/goodix-hid/0002-goodix-wake.patch",
+          "apply_dir": "VoodooI2C Satellites/VoodooI2CHID/VoodooI2CHID",
+          "status": "production"
+        }
+      ]
+    },
+    "ArrowWhatever": {
+      "url": "https://github.com/Mountainatic/ArrowWhatever.git",
+      "commit": "555fbb2f3c29a1a1b2c5a298ee2107222d28baf4",
+      "note": "Reference base for uncompressed eDP 120 Hz modeset & XeGfxDisplay B1 NVRAM persistence",
+      "patches": [
+        {
+          "file": "patches/graphics/0001-120hz-clock.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0002-xegfxdisplay-b1-persist.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/candidates/01-xemtl-fast-desc-snapshot.patch",
+          "status": "candidate"
+        },
+        {
+          "file": "patches/graphics/candidates/02-xegfx-c1-cursor-legacy-fastpath.patch",
+          "status": "candidate"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,101 @@
+--- a/src/XeGfxDisplay.cpp
++++ b/src/XeGfxDisplay.cpp
+@@ -145,9 +145,8 @@
+ }
+ 
+ /*
+- * M3c S3: write a gate back to NVRAM.  This is the ONLY write path in the
+- * kext, it is only reached from the S3 watchdog, and it touches nothing but
+- * /options.  nvram(8) reads integers as 1..4 little-endian bytes; always
++ * Write a driver-owned scalar to /options.  nvram(8) reads integers as
++ * 1..4 little-endian bytes; always
+  * store the canonical 4-byte form so a later phase can trust the width.
+  *
+  * Clearing a gate is an explicit write of 0: removeProperty() on /options
+@@ -2986,6 +2985,7 @@
+  * backlight) on a thread call, because IODisplay calls doIntegerSet() with the framebuffer lock held.
+  */
+ static const SInt32 kXeGfxMinBacklight = 5;   /* never 0: some panels switch the backlight off completely */
++static const char kXeGfxUserBacklight[] = "xegfx-b1-user-pct";
+ 
+ class XeGfxBacklightHandler : public IODisplayParameterHandler {
+     OSDeclareDefaultStructors(XeGfxBacklightHandler)
+@@ -3057,10 +3057,17 @@
+ }
+ 
+ bool
+-XeGfxBacklightHandler::doIntegerSet(OSDictionary *, const OSSymbol *paramName, UInt32 value)
++XeGfxBacklightHandler::doIntegerSet(OSDictionary *params, const OSSymbol *paramName, UInt32 value)
+ {
+     if (paramName != gIODisplayBrightnessKey && paramName != gIODisplayLinearBrightnessKey) return false;
+     SInt32 clamped = value > 100 ? 100 : (SInt32)value;
++    /* On this panel the slider/Fn keys update linear-brightness. setForKey
++     * supplies the leaf {value,min,max}; PM/fade writes are not user prefs. */
++    if (!fBlanked && paramName == gIODisplayLinearBrightnessKey && params &&
++        params->getObject("value") && value <= 100) {
++        XeGfxFramebuffer *fb = OSDynamicCast(XeGfxFramebuffer, getProvider());
++        if (fb) fb->rememberUserBacklight(clamped < kXeGfxMinBacklight ? kXeGfxMinBacklight : clamped);
++    }
+     if (fBlanked) {
+         if (clamped >= kXeGfxMinBacklight)
+             fLevel = clamped;
+@@ -3104,6 +3111,20 @@
+         bl->setSleepBlank(blank);
+ }
+ 
++void
++XeGfxFramebuffer::systemWillShutdown(IOOptionBits specifier)
++{
++    const SInt32 pct = __atomic_load_n(&fUserBacklight, __ATOMIC_RELAXED);
++    if (pct >= kXeGfxMinBacklight && pct <= 100) {
++        uint32_t old = 0;
++        if (!xgNvramU32(kXeGfxUserBacklight, &old) || old != (uint32_t)pct) {
++            bool ok = xgNvramSetU32(kXeGfxUserBacklight, (uint32_t)pct);
++            XLOG("B1: shutdown user backlight %d%% %s", (int)pct, ok ? "saved" : "not saved");
++        }
++    }
++    IOFramebuffer::systemWillShutdown(specifier);
++}
++
+ /* B1: before IOFramebuffer::start(), because IOFramebuffer::open looks for "backlight" (gIOFBHaveBacklight) */
+ void
+ XeGfxFramebuffer::publishBacklight()
+@@ -3121,6 +3142,19 @@
+         XLOG("B1: core has no panel backlight (0x%x) -- no brightness control", rc);
+         return;
+     }
++    uint32_t saved = 0;
++    if (xgNvramU32(kXeGfxUserBacklight, &saved) && saved >= (uint32_t)kXeGfxMinBacklight && saved <= 100) {
++        const uint32_t bootLevel = level;
++        uint32_t actual = level;
++        if (level == saved || (fn(fCtx, (int32_t)saved, &actual) == XEGFX_OK && actual <= 100)) {
++            level = actual;
++            rememberUserBacklight((SInt32)saved);
++            setProperty("XeGfxBacklightRestored", (unsigned long long)level, 32);
++            XLOG("B1: restored user backlight %u%% (boot %u%%, actual %u%%)", saved, bootLevel, level);
++        } else {
++            XLOG("B1: restore of user backlight %u%% failed, using panel initial %u%%", saved, bootLevel);
++        }
++    }
+     fBacklight = XeGfxBacklightHandler::with(fn, fCtx, level);
+     if (!fBacklight) { XLOG("B1: backlight handler allocation failed"); return; }
+     fBacklight->setName("backlight");
+--- a/src/XeGfxDisplay.h
++++ b/src/XeGfxDisplay.h
+@@ -394,6 +394,8 @@
+                                         IOOptionBits options) APPLE_KEXT_OVERRIDE
+                         { return kIOReturnSuccess; }
+     virtual IOReturn setPowerState(unsigned long ordinal, IOService *device) APPLE_KEXT_OVERRIDE;
++    void systemWillShutdown(IOOptionBits specifier) APPLE_KEXT_OVERRIDE;
++    void rememberUserBacklight(SInt32 pct) { __atomic_store_n(&fUserBacklight, pct, __ATOMIC_RELAXED); }
+ 
+     /* ---- The second public API: XeGfxAccel -> FB ---------------------
+      * NVRMFB exposes the same set of symbols to NVAccel.  Flip lives here,
+@@ -555,6 +557,7 @@
+     bool      fScalerOk = false;
+     /* B1: the panel's brightness, a "backlight" IODisplayParameterHandler over KAPI backlight (docs/03-PLAN §30.26) */
+     XeGfxBacklightHandler *fBacklight = nullptr;
++    SInt32 fUserBacklight = -1;  /* distinct from instantaneous panel power/fades */
+     void      publishBacklight();
+     uint32_t  fNDT = 0;
+     IODetailedTimingInformationV2 fDT[XEGFX_A1_MAX_DT];

@@ -1,0 +1,489 @@
+#include "ThinkBookECWake.hpp"
+
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IORegistryEntry.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOWorkLoop.h>
+#include <IOKit/acpi/IOACPIPlatformDevice.h>
+#include <IOKit/acpi/IOACPITypes.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSString.h>
+#include <libkern/libkern.h>
+
+#define super IOService
+OSDefineMetaClassAndStructors(ThinkBookECWake, IOService)
+
+uint8_t ThinkBookECWake::ioRead8(uint16_t port) {
+    uint8_t val = 0;
+    __asm__ volatile("inb %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
+void ThinkBookECWake::ioWrite8(uint16_t port, uint8_t val) {
+    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+uint8_t ThinkBookECWake::readEcmm8(uint32_t offset) const {
+    if (!fEcmmPtr || offset >= kEcmmLength) {
+        return 0;
+    }
+    return fEcmmPtr[offset];
+}
+
+void ThinkBookECWake::findLidDevice() {
+    if (fLidDev) {
+        return;
+    }
+    IORegistryIterator *it = IORegistryIterator::iterateOver(gIOACPIPlane, kIORegistryIterateRecursively);
+    if (!it) {
+        return;
+    }
+    while (OSObject *obj = it->getNextObject()) {
+        IORegistryEntry *entry = OSDynamicCast(IORegistryEntry, obj);
+        if (!entry) {
+            continue;
+        }
+        const char *name = entry->getName(gIOACPIPlane);
+        if (name && strcmp(name, "LID0") == 0) {
+            if (IOACPIPlatformDevice *lid = OSDynamicCast(IOACPIPlatformDevice, entry)) {
+                lid->retain();
+                fLidDev = lid;
+                break;
+            }
+        }
+    }
+    it->release();
+}
+
+bool ThinkBookECWake::start(IOService *provider) {
+    if (!super::start(provider)) {
+        return false;
+    }
+
+    fAcpiDev = OSDynamicCast(IOACPIPlatformDevice, provider);
+    if (fAcpiDev) {
+        fWakeCapRet = fAcpiDev->setSystemWakeCapabilityEnable(true);
+    }
+
+    // 只读无缓存映射 ECMM (0xFE0B0400, 256 B)，严禁写入
+    fEcmmDesc = IOMemoryDescriptor::withPhysicalAddress(
+        static_cast<IOPhysicalAddress>(kEcmmPhysBase), kEcmmLength, kIODirectionIn);
+    if (fEcmmDesc) {
+        fEcmmMap = fEcmmDesc->map(kIOMapInhibitCache);
+        if (fEcmmMap) {
+            fEcmmPtr = reinterpret_cast<const volatile uint8_t *>(fEcmmMap->getVirtualAddress());
+        }
+    }
+
+    findLidDevice();
+
+    fWorkLoop = IOWorkLoop::workLoop();
+    if (fWorkLoop) {
+        fTimer = IOTimerEventSource::timerEventSource(this, &ThinkBookECWake::timerFired);
+        if (fTimer) {
+            if (fWorkLoop->addEventSource(fTimer) != kIOReturnSuccess) {
+                fTimer->release();
+                fTimer = nullptr;
+            }
+        }
+    }
+
+    // Sleep/Quiesce 设为 40000（晚于 S0ixStandby 的 32768），Wake/Active 设为 20000
+    setProperty("IOPlatformSleepAction", static_cast<unsigned long long>(kSleepActionPriority), 32);
+    setProperty("IOPlatformQuiesceAction", static_cast<unsigned long long>(kQuiesceActionPriority), 32);
+    setProperty("IOPlatformWakeAction", static_cast<unsigned long long>(kWakeActionPriority), 32);
+    setProperty("IOPlatformActiveAction", static_cast<unsigned long long>(kActiveActionPriority), 32);
+    setProperty("Version", "1.1.0");
+    setProperty("EcmmMapped", fEcmmPtr != nullptr);
+    setProperty("LidFound", fLidDev != nullptr);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%x", static_cast<unsigned int>(fWakeCapRet));
+    setProperty("WakeCapabilitySet", fFmtBuf);
+
+    publishTelemetry();
+    registerService();
+
+    IOLog("ThinkBookECWake: v1.1.0 started (wakeCap=0x%x ecmm=%d lid=%d)\n",
+          static_cast<unsigned int>(fWakeCapRet),
+          fEcmmPtr != nullptr ? 1 : 0,
+          fLidDev != nullptr ? 1 : 0);
+    return true;
+}
+
+void ThinkBookECWake::stop(IOService *provider) {
+    if (fWorkLoop && fTimer) {
+        fTimer->cancelTimeout();
+        fWorkLoop->removeEventSource(fTimer);
+    }
+    super::stop(provider);
+}
+
+void ThinkBookECWake::free() {
+    OSSafeReleaseNULL(fTimer);
+    OSSafeReleaseNULL(fWorkLoop);
+    fEcmmPtr = nullptr;
+    OSSafeReleaseNULL(fEcmmMap);
+    OSSafeReleaseNULL(fEcmmDesc);
+    OSSafeReleaseNULL(fLidDev);
+    fAcpiDev = nullptr;
+    super::free();
+}
+
+void ThinkBookECWake::timerFired(OSObject *owner, IOTimerEventSource *sender) {
+    (void)sender;
+    auto *self = OSDynamicCast(ThinkBookECWake, owner);
+    if (!self) {
+        return;
+    }
+
+    if (self->fNeedLidNotify) {
+        self->findLidDevice();
+        if (self->fLidDev) {
+            self->fNeedLidNotify = false;
+            self->fLidDev->messageClients(
+                kIOACPIMessageDeviceNotification,
+                reinterpret_cast<void *>(static_cast<uintptr_t>(0x80)));
+        }
+    }
+
+    if (self->fPromoteStage == 1) {
+        if (IOPMrootDomain *pm = getPMRootDomain()) {
+            pm->requestUserActive(self, self->fLastUserWakeReason);
+        }
+        self->fPromoteStage = 2;
+        if (self->fTimer) {
+            self->fTimer->setTimeoutMS(350);
+        }
+        return;
+    }
+
+    if (self->fPromoteStage == 2) {
+        if (IOPMrootDomain *pm = getPMRootDomain()) {
+            pm->requestUserActive(self, self->fLastUserWakeReason);
+        }
+        self->fPromoteStage = 0;
+        self->publishTelemetry();
+        return;
+    }
+
+    self->publishTelemetry();
+}
+
+void ThinkBookECWake::clearEcGpeStatus() {
+    uint8_t sts = ioRead8(kGpe0Sts6ePort);
+    uint8_t en = ioRead8(kGpe0En6ePort);
+    if (sts == 0xFF && en == 0xFF) {
+        return;
+    }
+    ioWrite8(kGpe0Sts6ePort, kGpe6eMask);
+}
+
+void ThinkBookECWake::drainEcQueries(uint32_t ibfWaitUsec,
+                                     uint8_t *outBuf,
+                                     uint32_t maxCount,
+                                     uint32_t *outCount,
+                                     bool *outTimedOut) {
+    if (outTimedOut) {
+        *outTimedOut = false;
+    }
+
+    const uint32_t maxSteps = (ibfWaitUsec / 10U > 0) ? (ibfWaitUsec / 10U) : 1U;
+
+    for (uint32_t iter = 0; iter < maxCount; ++iter) {
+        uint8_t sc = ioRead8(kEcCmdPort);
+        if (sc == 0xFF) {
+            break;
+        }
+        if ((sc & (kEcObf | kEcSciEvt)) == 0) {
+            break;
+        }
+
+        if (sc & kEcObf) {
+            (void)ioRead8(kEcDataPort);
+            IODelay(50);
+            continue;
+        }
+
+        uint32_t wait = 0;
+        while ((ioRead8(kEcCmdPort) & kEcIbf) != 0 && wait < maxSteps) {
+            IODelay(10);
+            ++wait;
+        }
+        if (wait >= maxSteps) {
+            if (outTimedOut) {
+                *outTimedOut = true;
+            }
+            break;
+        }
+
+        ioWrite8(kEcCmdPort, kEcCmdQuery);
+
+        wait = 0;
+        while ((ioRead8(kEcCmdPort) & kEcObf) == 0 && wait < maxSteps) {
+            IODelay(10);
+            ++wait;
+        }
+        if (wait >= maxSteps) {
+            if (outTimedOut) {
+                *outTimedOut = true;
+            }
+            break;
+        }
+
+        uint8_t q = ioRead8(kEcDataPort);
+        if (q != 0 && outBuf && outCount && *outCount < maxCount) {
+            outBuf[(*outCount)++] = q;
+        }
+        IODelay(200);
+    }
+}
+
+void ThinkBookECWake::onSleep() {
+    uint32_t sleepType = 0;
+    if (IOPMrootDomain *pm = getPMRootDomain()) {
+        OSObject *prop = pm->copyProperty("IOPMSystemSleepType");
+        if (OSNumber *num = OSDynamicCast(OSNumber, prop)) {
+            sleepType = num->unsigned32BitValue();
+        }
+        OSSafeReleaseNULL(prop);
+    }
+    fLastSleepType = sleepType;
+
+    if (sleepType != 7U) {
+        fArmed = false;
+        return;
+    }
+
+    fArmed = true;
+    fNeedLidNotify = false;
+    fLastWakePromoted = false;
+    fPromoteStage = 0;
+    fLastUserWakeReason = "(none)";
+    fPreWaitMs = 0;
+    fPreSleepCount = 0;
+    fQuiesceDrainedCount = 0;
+    fWakeCount = 0;
+    fPreTimedOut = false;
+    fWakeTimedOut = false;
+    for (uint32_t i = 0; i < kMaxPreQueries; ++i) {
+        fPreSleepQueries[i] = 0;
+    }
+    for (uint32_t i = 0; i < kMaxWakeQueries; ++i) {
+        fWakeQueries[i] = 0;
+    }
+
+    fEcScBeforeSleep = ioRead8(kEcCmdPort);
+    fEcmmA4BeforeSleep = readEcmm8(kEcmmWakOffset);
+    fEcmmB8BeforeSleep = readEcmm8(kEcmmLidOffset);
+
+    // 先排空当前已有待处理项，再等待最多 2400 ms 捕获 CSST=1 后约 2.0 s 到达的 _Q47 过渡查询
+    drainEcQueries(5000U, fPreSleepQueries, kMaxPreQueries, &fPreSleepCount, &fPreTimedOut);
+
+    uint32_t quietAfterHit = 0;
+    for (uint32_t step = 0; step < 96U; ++step) {
+        IOSleep(25);
+        fPreWaitMs += 25U;
+        uint8_t sc = ioRead8(kEcCmdPort);
+        if (sc != 0xFF && (sc & (kEcObf | kEcSciEvt)) != 0) {
+            drainEcQueries(5000U, fPreSleepQueries, kMaxPreQueries, &fPreSleepCount, &fPreTimedOut);
+            quietAfterHit = 0;
+        } else if (fPreSleepCount > 0U) {
+            ++quietAfterHit;
+            if (quietAfterHit >= 4U) {
+                break;
+            }
+        }
+    }
+
+    clearEcGpeStatus();
+    fEcScAfterSleepAction = ioRead8(kEcCmdPort);
+}
+
+void ThinkBookECWake::onQuiesce() {
+    // 关中断极短窗口：严禁 IOSleep / IOLog / 分配内存 / setProperty
+    if (!fArmed) {
+        return;
+    }
+
+    fEcmmA4AtQuiesce = readEcmm8(kEcmmWakOffset);
+    fEcmmB8AtQuiesce = readEcmm8(kEcmmLidOffset);
+    fEcScAtQuiesce = ioRead8(kEcCmdPort);
+    uint32_t before = fPreSleepCount;
+    bool qTimedOut = false;
+    drainEcQueries(2000U, fPreSleepQueries, kMaxPreQueries, &fPreSleepCount, &qTimedOut);
+
+    IODelay(1200);
+    uint8_t sc = ioRead8(kEcCmdPort);
+    if (sc != 0xFF && (sc & (kEcObf | kEcSciEvt)) != 0) {
+        drainEcQueries(2000U, fPreSleepQueries, kMaxPreQueries, &fPreSleepCount, &qTimedOut);
+    }
+    if (qTimedOut) {
+        fPreTimedOut = true;
+    }
+
+    fQuiesceDrainedCount = (fPreSleepCount >= before) ? (fPreSleepCount - before) : 0;
+    clearEcGpeStatus();
+    fEcScAfterQuiesce = ioRead8(kEcCmdPort);
+}
+
+void ThinkBookECWake::onActive() {
+    if (!fArmed) {
+        return;
+    }
+    fWakeEcSc = ioRead8(kEcCmdPort);
+    fWakeGpe6d = ioRead8(kGpe0Sts6ePort);
+    fWakeGpe7d = ioRead8(kGpe0En6ePort);
+    fWakeEcmmA4 = readEcmm8(kEcmmWakOffset);
+    fWakeEcmmB8 = readEcmm8(kEcmmLidOffset);
+}
+
+void ThinkBookECWake::onWake() {
+    if (!fArmed) {
+        return;
+    }
+    fArmed = false;
+    ++fCycleCount;
+
+    uint8_t sc = ioRead8(kEcCmdPort);
+    if ((fWakeGpe6d & kGpe6eMask) != 0 || (sc != 0xFF && (sc & (kEcObf | kEcSciEvt)) != 0)) {
+        drainEcQueries(5000U, fWakeQueries, kMaxWakeQueries, &fWakeCount, &fWakeTimedOut);
+    }
+    clearEcGpeStatus();
+
+    bool saw33 = false;
+    bool saw15 = false;
+    for (uint32_t i = 0; i < fWakeCount; ++i) {
+        if (fWakeQueries[i] == 0x33U) {
+            saw33 = true;
+        } else if (fWakeQueries[i] == 0x15U) {
+            saw15 = true;
+        }
+    }
+
+    uint8_t newWak = static_cast<uint8_t>(fWakeEcmmA4 & ~fEcmmA4AtQuiesce);
+    bool lidOpen = (!fEcmmPtr) || ((fWakeEcmmB8 & kLidClosedMask) == 0);
+    bool lidEdge = ((fWakeEcmmB8 ^ fEcmmB8AtQuiesce) & kLidClosedMask) != 0;
+
+    fNeedLidNotify = saw15 || lidEdge || ((newWak & kWakLid) != 0);
+    fLastWakePromoted = false;
+    fPromoteStage = 0;
+    fLastUserWakeReason = "(none)";
+
+    if (saw33 || (newWak & kWakPwrBtn) != 0) {
+        fLastWakePromoted = true;
+        fPromoteStage = 1;
+        fLastUserWakeReason = "PowerButton";
+    } else if (fNeedLidNotify && lidOpen) {
+        fLastWakePromoted = true;
+        fPromoteStage = 1;
+        fLastUserWakeReason = "LidOpen";
+    } else if ((newWak & kWakKbd) != 0) {
+        fLastWakePromoted = true;
+        fPromoteStage = 1;
+        fLastUserWakeReason = "Keyboard";
+    }
+
+    if (fTimer) {
+        fTimer->setTimeoutMS(80);
+    }
+}
+
+IOReturn ThinkBookECWake::callPlatformFunction(const OSSymbol *functionName,
+                                               bool waitForFunction,
+                                               void *param1, void *param2,
+                                               void *param3, void *param4) {
+    if (functionName) {
+        if (functionName->isEqualTo("IOPlatformSleepAction")) {
+            onSleep();
+            return kIOReturnSuccess;
+        }
+        if (functionName->isEqualTo("IOPlatformWakeAction")) {
+            onWake();
+            return kIOReturnSuccess;
+        }
+        if (functionName->isEqualTo("IOPlatformQuiesceAction")) {
+            onQuiesce();
+            return kIOReturnSuccess;
+        }
+        if (functionName->isEqualTo("IOPlatformActiveAction")) {
+            onActive();
+            return kIOReturnSuccess;
+        }
+    }
+    return super::callPlatformFunction(functionName, waitForFunction, param1, param2, param3, param4);
+}
+
+void ThinkBookECWake::formatQueriesHex(const uint8_t *buf, uint32_t count, char *dst, size_t dstSize) {
+    if (dstSize == 0) {
+        return;
+    }
+    if (count == 0) {
+        snprintf(dst, dstSize, "(none)");
+        return;
+    }
+    size_t pos = 0;
+    for (uint32_t i = 0; i < count && pos + 6 < dstSize; ++i) {
+        int n = snprintf(dst + pos, dstSize - pos, "%s0x%02x", (i == 0) ? "" : " ", buf[i]);
+        if (n <= 0) {
+            break;
+        }
+        pos += static_cast<size_t>(n);
+    }
+}
+
+void ThinkBookECWake::publishTelemetry() {
+    setProperty("SleepCycleCount", static_cast<unsigned long long>(fCycleCount), 32);
+    setProperty("LastSleepType", static_cast<unsigned long long>(fLastSleepType), 32);
+    setProperty("LastPreWaitMs", static_cast<unsigned long long>(fPreWaitMs), 32);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fEcScBeforeSleep);
+    setProperty("LastEcScBeforeDrain", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fEcScAfterSleepAction);
+    setProperty("LastEcScAfterSleepAction", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fEcScAtQuiesce);
+    setProperty("LastEcScAtQuiesce", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fEcScAfterQuiesce);
+    setProperty("LastEcScAfterQuiesce", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fEcmmA4AtQuiesce);
+    setProperty("LastEcmmA4AtQuiesce", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fEcmmB8AtQuiesce);
+    setProperty("LastEcmmB8AtQuiesce", fFmtBuf);
+
+    setProperty("LastPreSleepDrainedCount", static_cast<unsigned long long>(fPreSleepCount), 32);
+    setProperty("LastQuiesceDrainedCount", static_cast<unsigned long long>(fQuiesceDrainedCount), 32);
+    setProperty("LastPreSleepTimedOut", fPreTimedOut);
+
+    formatQueriesHex(fPreSleepQueries, fPreSleepCount, fFmtBuf, sizeof(fFmtBuf));
+    setProperty("LastPreSleepQueriesHex", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fWakeEcSc);
+    setProperty("LastWakeEcSc", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fWakeGpe6d);
+    setProperty("LastWakeGpe6d", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fWakeGpe7d);
+    setProperty("LastWakeGpe7d", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fWakeEcmmA4);
+    setProperty("LastWakeEcmmA4", fFmtBuf);
+
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%02x", fWakeEcmmB8);
+    setProperty("LastWakeEcmmB8", fFmtBuf);
+
+    setProperty("LastWakeDrainedCount", static_cast<unsigned long long>(fWakeCount), 32);
+    setProperty("LastWakeTimedOut", fWakeTimedOut);
+    setProperty("LastWakePromoted", fLastWakePromoted);
+    setProperty("LastUserWakeReason", fLastUserWakeReason);
+
+    formatQueriesHex(fWakeQueries, fWakeCount, fFmtBuf, sizeof(fFmtBuf));
+    setProperty("LastWakeQueriesHex", fFmtBuf);
+}

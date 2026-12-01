@@ -1,0 +1,127 @@
+#pragma once
+
+#include <IOKit/IOService.h>
+#include <stdint.h>
+
+class IOACPIPlatformDevice;
+class IOMemoryDescriptor;
+class IOMemoryMap;
+class IOTimerEventSource;
+class IOWorkLoop;
+
+// ThinkBook 14 G7+ IAH（Arrow Lake-H / BIOS R6CN24WW）S0ix EC 唤醒协同驱动 v1.1.0：
+// 绑定独立 DarkWake 载体设备 ECWK（TBEC0001, GPE 0x6E），在睡前智能等待并排空
+// CSST=1 后约 2.0 s 到达的 _Q47 过渡查询，醒后读取 ECMM 区分电源键 / 开盖 / 键盘，
+// 仅在真实人工唤醒时通过 requestUserActive() 点亮桌面，后台查询维持静默 DarkWake。
+class ThinkBookECWake : public IOService {
+    OSDeclareDefaultStructors(ThinkBookECWake)
+
+public:
+    bool start(IOService *provider) override;
+    void stop(IOService *provider) override;
+    void free() override;
+
+    IOReturn callPlatformFunction(const OSSymbol *functionName,
+                                  bool waitForFunction,
+                                  void *param1, void *param2,
+                                  void *param3, void *param4) override;
+
+private:
+    static constexpr uint16_t kEcDataPort = 0x62;
+    static constexpr uint16_t kEcCmdPort = 0x66;
+    static constexpr uint8_t kEcObf = 0x01;
+    static constexpr uint8_t kEcIbf = 0x02;
+    static constexpr uint8_t kEcSciEvt = 0x20;
+    static constexpr uint8_t kEcCmdQuery = 0x80;
+
+    // ThinkBook 实机 FADT GPE0_BLK=0x1860 (len=32B), EC0._GPE=0x6E (bit 6 of byte 13)
+    static constexpr uint16_t kGpe0Sts6ePort = 0x186D;
+    static constexpr uint16_t kGpe0En6ePort = 0x187D;
+    static constexpr uint8_t kGpe6eMask = 0x40;
+
+    // DSDT EC0 ECMM 物理基址与关键唤醒/盖位字节偏移（只读映射）
+    static constexpr uint64_t kEcmmPhysBase = 0xFE0B0400ULL;
+    static constexpr uint32_t kEcmmLength = 0x100U;
+    static constexpr uint32_t kEcmmWakOffset = 0xA4U;
+    static constexpr uint8_t kWakPwrBtn = 0x01U;
+    static constexpr uint8_t kWakLid = 0x04U;
+    static constexpr uint8_t kWakKbd = 0x40U;
+    static constexpr uint32_t kEcmmLidOffset = 0xB8U;
+    static constexpr uint8_t kLidClosedMask = 0x02U;
+
+    static constexpr uint32_t kSleepActionPriority = 40000U;
+    static constexpr uint32_t kQuiesceActionPriority = 40000U;
+    static constexpr uint32_t kWakeActionPriority = 20000U;
+    static constexpr uint32_t kActiveActionPriority = 20000U;
+
+    static constexpr uint32_t kMaxPreQueries = 32;
+    static constexpr uint32_t kMaxWakeQueries = 16;
+
+    static void timerFired(OSObject *owner, IOTimerEventSource *sender);
+    static uint8_t ioRead8(uint16_t port);
+    static void ioWrite8(uint16_t port, uint8_t val);
+
+    uint8_t readEcmm8(uint32_t offset) const;
+    void findLidDevice();
+
+    void drainEcQueries(uint32_t ibfWaitUsec,
+                        uint8_t *outBuf,
+                        uint32_t maxCount,
+                        uint32_t *outCount,
+                        bool *outTimedOut);
+    void clearEcGpeStatus();
+
+    void onSleep();
+    void onQuiesce();
+    void onActive();
+    void onWake();
+    void publishTelemetry();
+    void formatQueriesHex(const uint8_t *buf, uint32_t count, char *dst, size_t dstSize);
+
+    IOACPIPlatformDevice *fAcpiDev{nullptr};
+    IOACPIPlatformDevice *fLidDev{nullptr};
+    IOMemoryDescriptor *fEcmmDesc{nullptr};
+    IOMemoryMap *fEcmmMap{nullptr};
+    const volatile uint8_t *fEcmmPtr{nullptr};
+
+    IOWorkLoop *fWorkLoop{nullptr};
+    IOTimerEventSource *fTimer{nullptr};
+
+    bool fArmed{false};
+    bool fNeedLidNotify{false};
+    bool fLastWakePromoted{false};
+    uint8_t fPromoteStage{0};
+    IOReturn fWakeCapRet{kIOReturnNotReady};
+
+    uint32_t fCycleCount{0};
+    uint32_t fLastSleepType{0};
+    uint32_t fPreWaitMs{0};
+
+    uint8_t fEcScBeforeSleep{0};
+    uint8_t fEcScAfterSleepAction{0};
+    uint8_t fEcScAtQuiesce{0};
+    uint8_t fEcScAfterQuiesce{0};
+
+    uint8_t fEcmmA4BeforeSleep{0};
+    uint8_t fEcmmB8BeforeSleep{0};
+    uint8_t fEcmmA4AtQuiesce{0};
+    uint8_t fEcmmB8AtQuiesce{0};
+
+    uint8_t fWakeEcSc{0};
+    uint8_t fWakeGpe6d{0};
+    uint8_t fWakeGpe7d{0};
+    uint8_t fWakeEcmmA4{0};
+    uint8_t fWakeEcmmB8{0};
+
+    bool fPreTimedOut{false};
+    bool fWakeTimedOut{false};
+
+    uint32_t fPreSleepCount{0};
+    uint32_t fQuiesceDrainedCount{0};
+    uint32_t fWakeCount{0};
+
+    const char *fLastUserWakeReason{"(none)"};
+    uint8_t fPreSleepQueries[kMaxPreQueries]{};
+    uint8_t fWakeQueries[kMaxWakeQueries]{};
+    char fFmtBuf[192]{};
+};

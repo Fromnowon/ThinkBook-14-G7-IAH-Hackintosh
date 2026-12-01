@@ -9,13 +9,6 @@
   </picture>
 </p>
 
-<p>
-  <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/tag/v0.1.0-21tk-25A354"><picture>
-    <source media="(max-width: 520px)" srcset="assets/release-mobile.en.svg">
-    <img src="assets/release.en.svg" width="100%" alt="Latest release: v0.1.0 Pre-release. Prebuilt 21TK kit with external USB boot setup, Arc 140T stack and rollback tool for Tahoe 26.0 (25A354).">
-  </picture></a>
-</p>
-
 <p align="center">
   <picture>
     <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
@@ -29,17 +22,26 @@
 | 🟥 **7% Known issues** | **Frame pacing**: Active window focus engages Tahoe `Liquid Glass` real-time blur alongside software cursor, dropping Dock/pointer smoothness (unfocusing restores `80–90 fps`).<br>**Standby drain**: Early overnight run with a USB hub averaged `~1.22%/h`; `11` PMC gating blockers remain to be trimmed. |
 | 🟨 **3% Unverified** | **Experimental I/O**: ELAN userspace fingerprint unlock (`RidgeKey 1.1.1`) and BayHub SD cold-boot card read.<br>**Overnight & patches**: Peripheral-free overnight battery/wake retest after wake fixes, plus on-device validation of `XeMTL` descriptor snapshot acceleration and the `C1` hardware cursor fastpath. |
 
-<p align="center"><sub><a href="#prebuilt-kit">Prebuilt kit</a>　·　<a href="#hardware-records">Hardware records</a>　·　<a href="#next-steps">Next steps</a></sub></p>
+<p align="center"><sub><a href="#source-tree-and-contributing">Source &amp; PRs</a>　·　<a href="#hardware-records">Hardware records</a>　·　<a href="#next-steps">Next steps</a></sub></p>
 
-## Prebuilt kit
+## Source Tree and Contributing
 
-Targets model **21TK** on **Tahoe 26.0 (25A354)**. Download `ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip`, run `Prepare-Windows.cmd` on Windows to prepare the external OpenCore USB, then run `Install.command` inside Tahoe to install graphics acceleration.
+This repository is maintained as an auditable **source-and-patch tree for developers only**. Prebuilt end-user EFI bundles and black-box installer archives have been permanently removed.
 
-<sub><a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/download/v0.1.0-21tk-25A354/ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip">Direct download (116 MiB)</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/download/v0.1.0-21tk-25A354/SHA256SUMS.txt">SHA-256 checksums</a> · <a href="release/START-HERE.md">Full install &amp; rollback guide</a> · Note: the v0.1.0 archive predates the ThinkBookECWake v1.1.0 physical wake and B1 cross-reboot backlight persistence milestones.</sub>
+| Path / Entrypoint | Role | PR Scope |
+| :--- | :--- | :--- |
+| [acpi/](acpi/) | 11 production `.dsl` sources, [APIC converter](acpi/x2apic_to_lapic.py) & [experimental tables](acpi/experimental/) | Every table enforces `If (_OSI ("Darwin"))` to protect factory Windows 11; targets S0ix constraints, power gating & `GPRW` wake blocking |
+| [config/build_config.py](config/build_config.py) | Declarative OpenCore `1.0.8` generator emitting sanitized [config/config.plist](config/config.plist) | Manages `ACPI.Patch`, `DeviceProperties`, all 37 `Kernel.Add` entries & `boot-args`; run after edits to keep `.plist` in sync |
+| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | Full C++ source & portable [build.sh](kexts/ThinkBookECWake/build.sh) for `ECWK` (`TBEC0001`, GPE `0x6E`), plus codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) & [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) | Tunes pre-sleep `_Q47` draining, wake promotion (`PowerButton` / `LidOpen` / `Keyboard`) and board device maps |
+| [patches/](patches/) | Pinned upstream patch stacks (see [upstream.lock.json](patches/upstream.lock.json)) | Covers `i219-v`, `be200`, `voodoo-i2c` (LPSS D3 PM / `INTC105E` / `GXTP5100`) and `graphics/` (incl. candidate pacing patches) |
+| [tools/s0ix/](tools/s0ix/) | Read-only S0ix, PMC blocker, wake & battery drain scripts + [redact.sh](tools/s0ix/redact.sh) | Collects verifiable before/after A/B metrics when submitting sleep-drain or wake-fix PRs |
+| [scripts/verify_repo.py](scripts/verify_repo.py) | Cross-platform repository gate (mirrors [GitHub Actions CI](.github/workflows/ci.yml)) | Validates deterministic config generation, Darwin isolation, dual-boot quirks, lockfiles, local links & privacy |
+
+> Read [**CONTRIBUTING.md**](CONTRIBUTING.md) before opening a PR (priority engineering tracks: **trimming the 11 remaining PMC S0ix blockers**, **on-device validation of `XeMTL`/`C1` frame-pacing candidates**, **BayHub SD / `RidgeKey` fingerprint**).
 
 ## Hardware records
 
-Tested baseline: `21TK`, BIOS `R6CN24WW`, Tahoe `25A354`, Tianma `TMA2061` internal eDP panel, `MacBookPro16,2` platform identity. OpenCore `1.0.8` defaults to Tahoe in `3s` from external USB (factory Windows 11 on the internal NVMe is untouched); the production `EFI/` tree has been trimmed to a zero-orphan `107`-file / `32.56 MiB` layout (`12` Darwin-isolated ACPI tables, `29` enabled kexts), byte-verified against the boot USB via SHA-256.
+Tested baseline: `21TK`, BIOS `R6CN24WW`, Tahoe `25A354`, Tianma `TMA2061` internal eDP panel, `MacBookPro16,2` platform identity. OpenCore `1.0.8` defaults to Tahoe in `3s` from external USB (factory Windows 11 on the internal NVMe is untouched); the production EFI layout has been converged to a zero-orphan `107`-file / `32.56 MiB` tree (`12` Darwin-isolated ACPI tables, `29` enabled kexts).
 
 ### Sleep and standby
 
@@ -58,7 +60,7 @@ System Settings stayed in front with fixed window coordinates and an identical c
 | :---: | :---: |
 | **99.4–106.5 frames/s** | **47.5–50.6 frames/s** |
 
-**Root cause isolated**: Focusing an overlapping window triggers Tahoe `Liquid Glass` live backdrop capture and multi-pass blur, inflating the `WindowServer` main compositing buffer from `4–6 Pass / 11–13 Draw` (unfocused) to `43–45 Pass / 147–149 Draw` (~`5.6×` draws per submission) while `swcursor=1` couples pointer smoothness to whole-screen flips. Shifting focus away (keeping the window visible) restores `80–90 frames/s`. Offline unit tests passed for both `XeMTLDriver` descriptor snapshot acceleration and the `XeGfx` `C1` hardware-cursor fastpath; on-device verification is next.
+**Root cause isolated**: Focusing an overlapping window triggers Tahoe `Liquid Glass` live backdrop capture and multi-pass blur, inflating the `WindowServer` main compositing buffer from `4–6 Pass / 11–13 Draw` (unfocused) to `43–45 Pass / 147–149 Draw` (~`5.6×` draws per submission) while `swcursor=1` couples pointer smoothness to whole-screen flips. Shifting focus away (keeping the window visible) restores `80–90 frames/s`. Candidate patches for `XeMTLDriver` descriptor snapshot acceleration and the `XeGfx` `C1` hardware-cursor fastpath passed offline unit tests and live in [patches/graphics/candidates/](patches/graphics/candidates/) awaiting on-device verification.
 
 <details>
 <summary>View 120 Hz on-device screenshot</summary>
@@ -94,13 +96,13 @@ When the Tianma panel switched to 120 Hz, the actual hardware pixel clock differ
 
 </details>
 
-<sub><a href="reference/README.md">Board config &amp; network patches</a> · <a href="reference/evidence/display-120hz.txt">120 Hz modeset log</a> · <a href="reference/patches/graphics/120hz-clock.patch">Clock patch</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Hardware discussion</a></sub>
+<sub><a href="patches/README.md">Patch stacks</a> · <a href="evidence/display-120hz.txt">120 Hz modeset log</a> · <a href="patches/graphics/0001-120hz-clock.patch">Clock patch</a> · <a href="patches/graphics/0002-xegfxdisplay-b1-persist.patch">B1 backlight patch</a> · <a href="licenses/">Licenses</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Hardware discussion</a></sub>
 
 ## Next steps
 
-- [ ] **Peripheral-free overnight S0ix & PMC trimming.** Repeat overnight `mode=3` battery runs with USB peripherals detached, log DarkWakes and next-morning button wake, and trim the remaining `11` PMC blockers.
-- [ ] **On-device test of frame-pacing & HW cursor patches.** Validate the `XeMTL` descriptor snapshot optimization and `C1` hardware-cursor fastpath on the latest graphics stack under active System Settings focus.
-- [ ] **Validate optional I/O & sync public reference.** Test BayHub SD cold-boot reads (`CtlnaSDXC`) and ELAN fingerprint unlock (`RidgeKey 1.1.1`) individually, then sync the `12` SSDTs, `ThinkBookECWake v1.1.0` and `B1` patches into `reference/` and the next release.
+- [ ] **Peripheral-free overnight S0ix & PMC trimming.** Repeat overnight `mode=3` battery runs with USB peripherals detached, log DarkWakes and next-morning button wake, and trim the remaining `11` PMC blockers (PRs welcome per [CONTRIBUTING.md](CONTRIBUTING.md)).
+- [ ] **On-device test of frame-pacing & HW cursor patches.** Evaluate the candidate patches in [patches/graphics/candidates/](patches/graphics/candidates/) on hardware and graduate verified fixes to the main patch stack.
+- [ ] **Validate optional experimental I/O.** Test BayHub SD cold-boot reads (`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`) and ELAN fingerprint unlock (`RidgeKey 1.1.1`) individually via clean patch PRs.
 
 ## Upstream projects
 

@@ -1,0 +1,19 @@
+# 补丁栈与上游版本基线
+
+本目录统一维护对上游开源驱动的全部板级源码修改，所有基线 Commit / Tag 均锁定在 [upstream.lock.json](upstream.lock.json) 中，供开发者本地复现构建以及提交增量 `.patch` PR。
+
+## 目录索引与状态边界
+
+| 模块目录 | 锁定上游基线 | 补丁列表与状态 |
+| :--- | :--- | :--- |
+| [i219-v/](i219-v/) | `IntelMausiEthernet` (`b50f9d21837874d58592b9fcf7d06b68688c89af`) | `0001-i219-v24-k1-phy-s0ix-v4.patch` — **已固化生产**：`8086:57A1` I219-V (24) K1 P1 / PLL `0x1D5` / ULP 修复与 S0ix `GBE`/`PSF4` 睡眠门控 |
+| [be200/](be200/) | `Eric-AirportItlwm` (`8abe57119878559506af6cddb4bb5416299ffee0`) | `0001-25A354-scan.patch` · `0002-25A354-infra-protocol.patch` · `0003-25A354-oui-and-assoc-state.patch` + [build_clt.py](be200/build_clt.py) — **已固化生产**：BE200 `25A354` ABI、静态 OUI 与关联失败状态复位 |
+| [voodoo-i2c/lpss-pm/](voodoo-i2c/lpss-pm/) | `VoodooI2C` (`2.9.1`) | `0001-controller-lpss-d3-pm.patch` — **已固化生产**：`I2C0` (`8086:7778`) LPSS PCI D3 PM 电源门控与上下文恢复，消除睡眠阻塞 |
+| [voodoo-i2c/gpio-intc105e/](voodoo-i2c/gpio-intc105e/) | `VoodooGPIO` (`733dc8`) | `0001-voodoogpio-intel.patch` + `VoodooGPIOMeteorLakeP.*` — **已固化生产**：Intel Arrow/Meteor Lake `INTC105E` GPIO 中断与 3-bit PAD_OWN 适配 |
+| [voodoo-i2c/goodix-hid/](voodoo-i2c/goodix-hid/) | `VoodooI2CHID` (`a478fd6`) | `0001-device.patch` · `0002-goodix-wake.patch` + [GoodixReportFix.hpp](voodoo-i2c/goodix-hid/GoodixReportFix.hpp) + [replay.cpp](voodoo-i2c/goodix-hid/replay.cpp) — **已固化生产**：`GXTP5100` 单帧坐标跳点纠正与睡眠门控状态复位 |
+| [graphics/](graphics/) | `XeGfx` / `ArrowWhatever` (`555fbb2f`) | `0001-120hz-clock.patch`（`1 kHz` 像素时钟容差，**已固化生产**）· `0002-xegfxdisplay-b1-persist.patch`（`B1` 跨重启亮度记忆，**已固化生产**） |
+| [graphics/candidates/](graphics/candidates/) | `XeMTLDriver` / `XeGfx` | `01-xemtl-fast-desc-snapshot.patch` · `02-xegfx-c1-cursor-legacy-fastpath.patch` — **候选待实机对比（尚未合入默认分发）** |
+
+## 许可与声明
+
+所有上游代码与补丁继续遵守各原项目许可证，详见 [licenses/](../licenses/) 及 [ArrowWhatever-NOTICE.md](../licenses/ArrowWhatever-NOTICE.md)（含 PolyForm Noncommercial 1.0.0 与 NullMoth Systems 版权声明）。

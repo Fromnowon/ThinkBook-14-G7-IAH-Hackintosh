@@ -9,13 +9,6 @@
   </picture>
 </p>
 
-<p>
-  <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/tag/v0.1.0-21tk-25A354"><picture>
-    <source media="(max-width: 520px)" srcset="assets/release-mobile.svg">
-    <img src="assets/release.svg" width="100%" alt="最新发布：v0.1.0 预发布版。21TK 免编译安装包提供外置 USB 引导准备、Arc 140T 驱动和回滚工具，适用 Tahoe 26.0（25A354）。">
-  </picture></a>
-</p>
-
 <p align="center">
   <picture>
     <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
@@ -29,17 +22,26 @@
 | 🟥 **7% 已知不足** | **流畅度**：前台焦点触发 `Liquid Glass` 实时模糊链叠加软件光标时，Dock 与指针同步掉帧（切走焦点可恢复 `80–90 帧/秒`）。<br>**待机耗电**：早期带 USB Hub 等外设过夜约 `1.22%/h`，仍有剩余 `11` 项 PMC 阻塞域待压降。 |
 | 🟨 **3% 待验证** | **外设实验**：ELAN 用户态指纹解锁（`RidgeKey 1.1.1`）、BayHub SD 读卡器冷启动读卡。<br>**长睡与补丁**：修复唤醒并拔除外设后的纯电池整晚续航复测，以及 `XeMTL` 描述符快照加速与 `C1` 硬件光标补丁上机实测。 |
 
-<p align="center"><sub><a href="#同款安装">同款安装</a>　·　<a href="#实机记录">实机记录</a>　·　<a href="#后续验证">后续验证</a></sub></p>
+<p align="center"><sub><a href="#源码构建与开发者协作">源码协作</a>　·　<a href="#实机记录">实机记录</a>　·　<a href="#后续验证">后续验证</a></sub></p>
 
-## 同款安装
+## 源码构建与开发者协作
 
-适用机型为 **21TK**，目标系统为 **Tahoe 26.0（25A354）**。下载 `ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip`，在 Windows 上运行 `Prepare-Windows.cmd` 准备外置引导 U 盘，进入 Tahoe 后运行 `Install.command` 安装图形加速。
+本仓库**仅面向具备独立编译与内核/ACPI 排障能力的开发者协作**，已彻底移除面向终端用户的免编译分发包与一键安装包。全部平台适配成果均以可审计的真源形式维护：
 
-<sub><a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/download/v0.1.0-21tk-25A354/ThinkBook-21TK-Tahoe-25A354-v0.1.0.zip">直接下载安装包（116 MiB）</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/releases/download/v0.1.0-21tk-25A354/SHA256SUMS.txt">SHA-256 校验文件</a> · <a href="release/START-HERE.md">完整安装与回滚步骤</a> · 注：v0.1.0 发布包范围早于 ThinkBookECWake v1.1.0 物理唤醒与 B1 跨重启背光记忆验收。</sub>
+| 目录 / 入口 | 定位与职责 | PR 协作边界 |
+| :--- | :--- | :--- |
+| [acpi/](acpi/) | 11 张生产启用 `.dsl` 源码、[APIC 转换工具](acpi/x2apic_to_lapic.py)与 [实验表](acpi/experimental/) | 全部表强制 `If (_OSI ("Darwin"))` 隔离以保护原厂 Windows 11；用于修复 S0ix 约束、设备电源或 `GPRW` |
+| [config/build_config.py](config/build_config.py) | 声明式 OpenCore `1.0.8` 生成脚本（产出占位于 [config/config.plist](config/config.plist)） | 统一管理 `ACPI.Patch`、`DeviceProperties`、37 项 `Kernel.Add` 与 `boot-args`；PR 改脚本后必须同步导出 `.plist` |
+| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | `ECWK`（`TBEC0001`）GPE `0x6E` EC 唤醒协同驱动 C++ 源码与 [build.sh](kexts/ThinkBookECWake/build.sh) | 睡前排空 `_Q47` 与唤醒源提权；另附机型 Codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) 与 [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) |
+| [patches/](patches/) | 锁定上游 Commit 的补丁栈（见 [upstream.lock.json](patches/upstream.lock.json)） | 涵盖 `i219-v`、`be200`、`voodoo-i2c`（LPSS D3 PM / `INTC105E` / `GXTP5100`）及 `graphics/`（含候选掉帧补丁） |
+| [tools/s0ix/](tools/s0ix/) | 只读 S0ix、PMC 阻塞域、唤醒源与纯电池功耗采集脚本 + [脱敏脚本](tools/s0ix/redact.sh) | 用于提交睡眠耗电修复或图形优化 PR 前采集可复核的 A/B 实测对比 |
+| [scripts/verify_repo.py](scripts/verify_repo.py) | 零依赖跨平台门禁脚本，与 [GitHub Actions CI](.github/workflows/ci.yml) 同源运行 | 自动检查配置确定性、Darwin 隔离、双系统红线、补丁完整性、断链与隐私脱敏 |
+
+> 提交 PR 前请先阅读 [**开发者协作与 PR 指南**](CONTRIBUTING.md)（重点开放攻关：**剩余 11 项 PMC 阻塞域压降**、**`XeMTL`/`C1` 候选掉帧补丁实机 A/B 验证**、**BayHub SD / `RidgeKey` 指纹**）。
 
 ## 实机记录
 
-实测基线：`21TK`，BIOS `R6CN24WW`，Tahoe `25A354`，天马 `TMA2061` 内屏，`MacBookPro16,2` 机型身份。OpenCore `1.0.8` 从外置 U 盘默认 `3s` 引导 Tahoe（内置盘原厂 Win11 零改动），生产 `EFI/` 已收敛为 `107` 项 / `32.56 MiB` 零孤儿树（`12` 张 Darwin 隔离 ACPI 表、`29` 项启用 Kext），与启动 U 盘 SHA-256 逐文件一致。
+实测基线：`21TK`，BIOS `R6CN24WW`，Tahoe `25A354`，天马 `TMA2061` 内屏，`MacBookPro16,2` 机型身份。OpenCore `1.0.8` 从外置 U 盘默认 `3s` 引导 Tahoe（内置盘原厂 Win11 零改动），生产引导树已收敛为 `107` 项 / `32.56 MiB` 零孤儿结构（`12` 张 Darwin 隔离 ACPI 表、`29` 项启用 Kext）。
 
 ### 睡眠与待机
 
@@ -58,7 +60,7 @@
 | :---: | :---: |
 | **99.4–106.5 帧/秒** | **47.5–50.6 帧/秒** |
 
-**根因已定位**：前台焦点激活 Tahoe `Liquid Glass` 实时背景捕获与模糊链时，`WindowServer` 主合成缓冲从失焦 `4–6 Pass / 11–13 Draw` 升至 `43–45 Pass / 147–149 Draw`（单次提交绘制量约 `5.6×`），叠加软件光标（`swcursor=1`）导致 Dock 与指针同步掉帧；将焦点切离（窗口仍可见）即可恢复至 `80–90 帧/秒`。`XeMTLDriver` 描述符快照优化与 `XeGfx` `C1` 硬件光标快径补丁已完成离线单测，待上机验证。
+**根因已定位**：前台焦点激活 Tahoe `Liquid Glass` 实时背景捕获与模糊链时，`WindowServer` 主合成缓冲从失焦 `4–6 Pass / 11–13 Draw` 升至 `43–45 Pass / 147–149 Draw`（单次提交绘制量约 `5.6×`），叠加软件光标（`swcursor=1`）导致 Dock 与指针同步掉帧；将焦点切离（窗口仍可见）即可恢复至 `80–90 帧/秒`。`XeMTLDriver` 描述符快照优化与 `XeGfx` `C1` 硬件光标快径候选补丁已归档在 [patches/graphics/candidates/](patches/graphics/candidates/)，已完成离线单测，待上机验证。
 
 <details>
 <summary>查看 120 Hz 实机截图</summary>
@@ -94,13 +96,13 @@
 
 </details>
 
-<sub><a href="reference/README.md">板级配置与网络补丁</a> · <a href="reference/evidence/display-120hz.txt">120 Hz 前后日志</a> · <a href="reference/patches/graphics/120hz-clock.patch">时钟补丁</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>
+<sub><a href="patches/README.md">补丁栈总览</a> · <a href="evidence/display-120hz.txt">120 Hz 前后日志</a> · <a href="patches/graphics/0001-120hz-clock.patch">时钟补丁</a> · <a href="patches/graphics/0002-xegfxdisplay-b1-persist.patch">B1 亮度记忆补丁</a> · <a href="licenses/">许可证清单</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>
 
 ## 后续验证
 
-- [ ] **去外设纯电池长睡与 PMC 压降。** 拔除 USB 外设复测整晚 `mode=3` 电池消耗、DarkWake 次数与次日电源键唤醒，并排查剩余 `11` 项 PMC 阻塞域。
-- [ ] **上机实测掉帧与硬件光标补丁。** 在最新 `XeGfx`/`XeMTL` 基线上实机验证描述符快照加速补丁与 `C1` 硬件光标快径，对比前台设置获焦帧率改善。
-- [ ] **验证实验外设并同步公开仓快照。** 单变量实测 BayHub SD 冷启动读卡（`CtlnaSDXC`）与 ELAN 指纹（`RidgeKey 1.1.1`），并将 `12` 张 SSDT、`ThinkBookECWake v1.1.0` 与 `B1` 补丁同步至公开参考目录与下一版安装包。
+- [ ] **去外设纯电池长睡与 PMC 压降。** 拔除 USB 外设复测整晚 `mode=3` 电池消耗、DarkWake 次数与次日电源键唤醒，并排查剩余 `11` 项 PMC 阻塞域（欢迎开发者通过 `CONTRIBUTING.md` 认领并提交 PR）。
+- [ ] **上机实测掉帧与硬件光标补丁。** 在最新 `XeGfx`/`XeMTL` 基线上实机对比 [patches/graphics/candidates/](patches/graphics/candidates/) 中两枚候选补丁，确认改善后合入主线补丁栈。
+- [ ] **单变量验证可选实验外设。** 实机测试 BayHub SD 冷启动读卡（`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`）与 ELAN 指纹（`RidgeKey 1.1.1`），通过后按源码 PR 规范合入。
 
 ## 上游项目
 
