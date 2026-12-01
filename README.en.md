@@ -18,9 +18,9 @@
 
 | Daily usability | Feature breakdown |
 | --- | --- |
-| 🟩 **90% Usable** | **Display & input**: Arc 140T drives the 3072 × 1920 @ 120 Hz panel with `B1` cross-reboot backlight persistence; Goodix `GXTP5100` (GPIO interrupts, anti-jump fix & `I2C0` LPSS D3 PM wake), internal keyboard, brightness keys & battery work.<br>**Network & audio**: I219-V v4 GbE (`en0`, `IOBuiltin=Yes`), BE200 Wi-Fi 7 (`en2` association & D3hot reconnect) + Bluetooth `v2.5.3`, `ALC257` (`SimpleHDA + AppleALC`), `UTBMap` (XHCI 11 + TXHC 2).<br>**Boot & sleep**: External USB OpenCore 1.0.8 defaults to Tahoe in `3s` while preserving factory Windows 11; boots with persistent `mode=3` S0ix suspend, and `ECWK + ThinkBookECWake v1.1.0` enables both power-button and lid wake. |
-| 🟥 **7% Known issues** | **Frame pacing**: Active window focus engages Tahoe `Liquid Glass` real-time blur alongside software cursor, dropping Dock/pointer smoothness (unfocusing restores `80–90 fps`).<br>**Standby drain**: Early overnight run with a USB hub averaged `~1.22%/h`; `11` PMC gating blockers remain to be trimmed. |
-| 🟨 **3% Unverified** | **Experimental I/O**: ELAN userspace fingerprint unlock (`RidgeKey 1.1.1`) and BayHub SD cold-boot card read.<br>**Overnight & patches**: Peripheral-free overnight battery/wake retest after wake fixes, plus on-device validation of `XeMTL` descriptor snapshot acceleration and the `C1` hardware cursor fastpath. |
+| 🟩 **90% Usable** | **Display & input**: Arc 140T drives the 3072 × 1920 @ 120 Hz panel with `B1` cross-reboot backlight persistence, `C1` 120 Hz hardware cursor (`1373 us` zero-timeout enable) & `XeMTL` descriptor snapshot acceleration (`-77%–81%` writes); Goodix `GXTP5100` (GPIO interrupts, anti-jump fix & `I2C0` LPSS D3 PM wake), internal keyboard, brightness keys & battery work.<br>**Network & audio**: I219-V v4 GbE (`en0`, `IOBuiltin=Yes`), BE200 Wi-Fi 7 (`en2` association & D3hot reconnect) + Bluetooth `v2.5.3`, `ALC257` (`SimpleHDA + AppleALC`), `UTBMap` (XHCI 11 + TXHC 2).<br>**Boot & sleep**: External USB OpenCore 1.0.8 defaults to Tahoe in `3s` while preserving factory Windows 11; boots with persistent `mode=3` S0ix suspend, and `ECWK + ThinkBookECWake v1.1.0` enables both power-button and lid wake. |
+| 🟥 **7% Known issues** | **Heavy backdrop blur**: Active focus still drives 45-Pass `Liquid Glass` GPU blur (~`60 fps` under sustained overlapping Dock sweeps, while `XeMTL` + `C1` hardware cursor already decoupled 120 Hz pointer motion and lifted focused Dock flips from `48.65` to `60.43 fps`; unfocusing restores `80–90+ fps`).<br>**Standby drain**: Early overnight run with a USB hub averaged `~1.22%/h`; `11` PMC gating blockers remain to be trimmed. |
+| 🟨 **3% Unverified** | **Experimental I/O**: ELAN userspace fingerprint unlock (`RidgeKey 1.1.1`) and BayHub SD cold-boot card read.<br>**Overnight retest**: Peripheral-free overnight battery/wake retest after wake fixes. |
 
 <p align="center"><sub><a href="#source-tree-and-contributing">Source &amp; PRs</a>　·　<a href="#hardware-records">Hardware records</a>　·　<a href="#next-steps">Next steps</a></sub></p>
 
@@ -33,11 +33,11 @@ This repository is maintained as an auditable **source-and-patch tree for develo
 | [acpi/](acpi/) | 11 production `.dsl` sources, [APIC converter](acpi/x2apic_to_lapic.py) & [experimental tables](acpi/experimental/) | Every table enforces `If (_OSI ("Darwin"))` to protect factory Windows 11; targets S0ix constraints, power gating & `GPRW` wake blocking |
 | [config/build_config.py](config/build_config.py) | Declarative OpenCore `1.0.8` generator emitting sanitized [config/config.plist](config/config.plist) | Manages `ACPI.Patch`, `DeviceProperties`, all 37 `Kernel.Add` entries & `boot-args`; run after edits to keep `.plist` in sync |
 | [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | Full C++ source & portable [build.sh](kexts/ThinkBookECWake/build.sh) for `ECWK` (`TBEC0001`, GPE `0x6E`), plus codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) & [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) | Tunes pre-sleep `_Q47` draining, wake promotion (`PowerButton` / `LidOpen` / `Keyboard`) and board device maps |
-| [patches/](patches/) | Pinned upstream patch stacks (see [upstream.lock.json](patches/upstream.lock.json)) | Covers `i219-v`, `be200`, `voodoo-i2c` (LPSS D3 PM / `INTC105E` / `GXTP5100`) and `graphics/` (incl. candidate pacing patches) |
+| [patches/](patches/) | Pinned upstream patch stacks (see [upstream.lock.json](patches/upstream.lock.json)) | Covers `i219-v`, `be200`, `voodoo-i2c` (LPSS D3 PM / `INTC105E` / `GXTP5100`) and `graphics/` (incl. graduated `XeMTL` / `C1` cursor patches) |
 | [tools/s0ix/](tools/s0ix/) | Read-only S0ix, PMC blocker, wake & battery drain scripts + [redact.sh](tools/s0ix/redact.sh) | Collects verifiable before/after A/B metrics when submitting sleep-drain or wake-fix PRs |
 | [scripts/verify_repo.py](scripts/verify_repo.py) | Cross-platform repository gate (mirrors [GitHub Actions CI](.github/workflows/ci.yml)) | Validates deterministic config generation, Darwin isolation, dual-boot quirks, lockfiles, local links & privacy |
 
-> Read [**CONTRIBUTING.md**](CONTRIBUTING.md) before opening a PR (priority engineering tracks: **trimming the 11 remaining PMC S0ix blockers**, **on-device validation of `XeMTL`/`C1` frame-pacing candidates**, **BayHub SD / `RidgeKey` fingerprint**).
+> Read [**CONTRIBUTING.md**](CONTRIBUTING.md) before opening a PR (priority engineering tracks: **trimming the 11 remaining PMC S0ix blockers**, **further 45-Pass `Liquid Glass` compositing optimizations**, **BayHub SD / `RidgeKey` fingerprint**).
 
 ## Hardware records
 
@@ -60,7 +60,7 @@ System Settings stayed in front with fixed window coordinates and an identical c
 | :---: | :---: |
 | **99.4–106.5 frames/s** | **47.5–50.6 frames/s** |
 
-**Root cause isolated**: Focusing an overlapping window triggers Tahoe `Liquid Glass` live backdrop capture and multi-pass blur, inflating the `WindowServer` main compositing buffer from `4–6 Pass / 11–13 Draw` (unfocused) to `43–45 Pass / 147–149 Draw` (~`5.6×` draws per submission) while `swcursor=1` couples pointer smoothness to whole-screen flips. Shifting focus away (keeping the window visible) restores `80–90 frames/s`. Candidate patches for `XeMTLDriver` descriptor snapshot acceleration and the `XeGfx` `C1` hardware-cursor fastpath passed offline unit tests and live in [patches/graphics/candidates/](patches/graphics/candidates/) awaiting on-device verification.
+**Root cause isolated & fixes graduated**: Focusing an overlapping window triggers Tahoe `Liquid Glass` live backdrop capture and multi-pass blur (`4–6 Pass / 11–13 Draw` unfocused vs. `43–45 Pass / 147–149 Draw` focused). Applying [0003-xemtl-fast-desc-snapshot.patch](patches/graphics/0003-xemtl-fast-desc-snapshot.patch) (bulk descriptor copies + 8-slot cache, cutting 2 s `desc writes` by `77%–81%`) alongside [0004-xegfx-c1-cursor-legacy-fastpath.patch](patches/graphics/0004-xegfx-c1-cursor-legacy-fastpath.patch) + [0005-xegfx-pm-cursor-reapply.patch](patches/graphics/0005-xegfx-pm-cursor-reapply.patch) (`C1` hardware cursor enabled in `1373 us` with zero timeouts and S0ix `mode=3` resume reapply) lifted focused Dock sweeps from `48.65` to `55.99` (`XeMTL` only) → **`60.43 frames/s`** (`+C1`, `+24.2%`) while decoupling 120 Hz pointer updates to hardware registers; a 60 s S0ix `mode=3` sleep/wake cycle passed with `C10: 99%`, zero timeouts, and instant desktop restore.
 
 <details>
 <summary>View 120 Hz on-device screenshot</summary>
@@ -101,7 +101,7 @@ When the Tianma panel switched to 120 Hz, the actual hardware pixel clock differ
 ## Next steps
 
 - [ ] **Peripheral-free overnight S0ix & PMC trimming.** Repeat overnight `mode=3` battery runs with USB peripherals detached, log DarkWakes and next-morning button wake, and trim the remaining `11` PMC blockers (PRs welcome per [CONTRIBUTING.md](CONTRIBUTING.md)).
-- [ ] **On-device test of frame-pacing & HW cursor patches.** Evaluate the candidate patches in [patches/graphics/candidates/](patches/graphics/candidates/) on hardware and graduate verified fixes to the main patch stack.
+- [x] **On-device test of frame-pacing & HW cursor patches (done 2026-12-01).** Validated `XeMTLDriver` descriptor acceleration and the `C1` 120 Hz hardware cursor (with S0ix wake reapply) via single-variable A/B testing and a 60 s `mode=3` sleep/wake regression; graduated to [patches/graphics/](patches/graphics/).
 - [ ] **Validate optional experimental I/O.** Test BayHub SD cold-boot reads (`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`) and ELAN fingerprint unlock (`RidgeKey 1.1.1`) individually via clean patch PRs.
 
 ## Upstream projects

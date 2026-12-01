@@ -1,5 +1,23 @@
 --- a/gpu/xkpi/src/i915/xg_display_hook.c
 +++ b/gpu/xkpi/src/i915/xg_display_hook.c
+@@ -244,7 +244,7 @@
+ static unsigned int xg_kms_cursor_image(void *ctx, const unsigned int *argb, unsigned int width, unsigned int height,
+     unsigned int pitch);
+ static unsigned int xg_kms_cursor_move(void *ctx, int x, int y, unsigned int visible);
+-static void xg_kms_cursor_reapply(void);
++void xg_kms_cursor_reapply(void);
+ /*
+  * B1 additive backlight extension (same table, version 1): reserved[4] is backlight(ctx, set, &percent) -- set >= 0
+  * sets the panel brightness to that percent through i915's own backlight (intel_backlight_set_acpi(), the path the
+@@ -2193,7 +2193,7 @@
+ 	}
+ }
+ 
+-static void
++void
+ xg_kms_cursor_reapply(void)
+ {
+ 	unsigned long fl;
 @@ -2227,6 +2227,7 @@
  	const struct drm_display_mode *mode;
  	unsigned long long pa = 0;

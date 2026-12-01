@@ -18,9 +18,9 @@
 
 | 日用适配估计 | 包含哪些功能 |
 | --- | --- |
-| 🟩 **90% 已可用** | **显示与输入**：Arc 140T 驱动 3072 × 1920 @ 120 Hz 内屏并支持 `B1` 跨重启亮度记忆；Goodix `GXTP5100`（GPIO 中断、防跳点与 `I2C0` LPSS D3 PM 唤醒）、内建键盘、亮度键与电池正常。<br>**联网与声音**：I219-V v4 千兆有线（归位内建 `en0`）、BE200 Wi-Fi 7（`en2` 关联与 D3hot 重连）及蓝牙 `v2.5.3`、`ALC257`（`SimpleHDA + AppleALC`）、`UTBMap`（XHCI 11 + TXHC 2）。<br>**引导与睡眠**：外置 U 盘 OpenCore 1.0.8 默认 `3s` 引导并保留原厂 Win11，开机默认常驻 `mode=3` S0ix 挂起，`ECWK + ThinkBookECWake v1.1.0` 已打通电源键与开合盖唤醒。 |
-| 🟥 **7% 已知不足** | **流畅度**：前台焦点触发 `Liquid Glass` 实时模糊链叠加软件光标时，Dock 与指针同步掉帧（切走焦点可恢复 `80–90 帧/秒`）。<br>**待机耗电**：早期带 USB Hub 等外设过夜约 `1.22%/h`，仍有剩余 `11` 项 PMC 阻塞域待压降。 |
-| 🟨 **3% 待验证** | **外设实验**：ELAN 用户态指纹解锁（`RidgeKey 1.1.1`）、BayHub SD 读卡器冷启动读卡。<br>**长睡与补丁**：修复唤醒并拔除外设后的纯电池整晚续航复测，以及 `XeMTL` 描述符快照加速与 `C1` 硬件光标补丁上机实测。 |
+| 🟩 **90% 已可用** | **显示与输入**：Arc 140T 驱动 3072 × 1920 @ 120 Hz 内屏并支持 `B1` 跨重启亮度记忆、`C1` 120 Hz 硬件光标（`1373 us` 零超时启用）与 `XeMTL` 描述符快照加速（写入降 `77%–81%`）；Goodix `GXTP5100`（GPIO 中断、防跳点与 `I2C0` LPSS D3 PM 唤醒）、内建键盘、亮度键与电池正常。<br>**联网与声音**：I219-V v4 千兆有线（归位内建 `en0`）、BE200 Wi-Fi 7（`en2` 关联与 D3hot 重连）及蓝牙 `v2.5.3`、`ALC257`（`SimpleHDA + AppleALC`）、`UTBMap`（XHCI 11 + TXHC 2）。<br>**引导与睡眠**：外置 U 盘 OpenCore 1.0.8 默认 `3s` 引导并保留原厂 Win11，开机默认常驻 `mode=3` S0ix 挂起，`ECWK + ThinkBookECWake v1.1.0` 已打通电源键与开合盖唤醒。 |
+| 🟥 **7% 已知不足** | **极限模糊负荷**：Tahoe 前台焦点触发 45-Pass `Liquid Glass` 实时模糊链时，GPU 重采样自身仍使极端合成场景停在 ~`60 帧/秒`（`XeMTL` 加速与 `C1` 硬件光标已将指针独立解耦并将 Dock 滑动由 `48.65` 提至 `60.43 帧/秒`，切走焦点可恢复 `80–90+ 帧/秒`）。<br>**待机耗电**：早期带 USB Hub 等外设过夜约 `1.22%/h`，仍有剩余 `11` 项 PMC 阻塞域待压降。 |
+| 🟨 **3% 待验证** | **外设实验**：ELAN 用户态指纹解锁（`RidgeKey 1.1.1`）、BayHub SD 读卡器冷启动读卡。<br>**纯电池长睡复测**：修复唤醒并拔除外设后的纯电池整晚续航复测。 |
 
 <p align="center"><sub><a href="#源码构建与开发者协作">源码协作</a>　·　<a href="#实机记录">实机记录</a>　·　<a href="#后续验证">后续验证</a></sub></p>
 
@@ -33,11 +33,11 @@
 | [acpi/](acpi/) | 11 张生产启用 `.dsl` 源码、[APIC 转换工具](acpi/x2apic_to_lapic.py)与 [实验表](acpi/experimental/) | 全部表强制 `If (_OSI ("Darwin"))` 隔离以保护原厂 Windows 11；用于修复 S0ix 约束、设备电源或 `GPRW` |
 | [config/build_config.py](config/build_config.py) | 声明式 OpenCore `1.0.8` 生成脚本（产出占位于 [config/config.plist](config/config.plist)） | 统一管理 `ACPI.Patch`、`DeviceProperties`、37 项 `Kernel.Add` 与 `boot-args`；PR 改脚本后必须同步导出 `.plist` |
 | [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | `ECWK`（`TBEC0001`）GPE `0x6E` EC 唤醒协同驱动 C++ 源码与 [build.sh](kexts/ThinkBookECWake/build.sh) | 睡前排空 `_Q47` 与唤醒源提权；另附机型 Codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) 与 [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) |
-| [patches/](patches/) | 锁定上游 Commit 的补丁栈（见 [upstream.lock.json](patches/upstream.lock.json)） | 涵盖 `i219-v`、`be200`、`voodoo-i2c`（LPSS D3 PM / `INTC105E` / `GXTP5100`）及 `graphics/`（含候选掉帧补丁） |
+| [patches/](patches/) | 锁定上游 Commit 的补丁栈（见 [upstream.lock.json](patches/upstream.lock.json)） | 涵盖 `i219-v`、`be200`、`voodoo-i2c`（LPSS D3 PM / `INTC105E` / `GXTP5100`）及 `graphics/`（含已转正的 `XeMTL` / `C1` 硬件光标补丁） |
 | [tools/s0ix/](tools/s0ix/) | 只读 S0ix、PMC 阻塞域、唤醒源与纯电池功耗采集脚本 + [脱敏脚本](tools/s0ix/redact.sh) | 用于提交睡眠耗电修复或图形优化 PR 前采集可复核的 A/B 实测对比 |
 | [scripts/verify_repo.py](scripts/verify_repo.py) | 零依赖跨平台门禁脚本，与 [GitHub Actions CI](.github/workflows/ci.yml) 同源运行 | 自动检查配置确定性、Darwin 隔离、双系统红线、补丁完整性、断链与隐私脱敏 |
 
-> 提交 PR 前请先阅读 [**开发者协作与 PR 指南**](CONTRIBUTING.md)（重点开放攻关：**剩余 11 项 PMC 阻塞域压降**、**`XeMTL`/`C1` 候选掉帧补丁实机 A/B 验证**、**BayHub SD / `RidgeKey` 指纹**）。
+> 提交 PR 前请先阅读 [**开发者协作与 PR 指南**](CONTRIBUTING.md)（重点开放攻关：**剩余 11 项 PMC 阻塞域压降**、**45-Pass `Liquid Glass` 渲染进一步调优**、**BayHub SD / `RidgeKey` 指纹**）。
 
 ## 实机记录
 
@@ -60,7 +60,7 @@
 | :---: | :---: |
 | **99.4–106.5 帧/秒** | **47.5–50.6 帧/秒** |
 
-**根因已定位**：前台焦点激活 Tahoe `Liquid Glass` 实时背景捕获与模糊链时，`WindowServer` 主合成缓冲从失焦 `4–6 Pass / 11–13 Draw` 升至 `43–45 Pass / 147–149 Draw`（单次提交绘制量约 `5.6×`），叠加软件光标（`swcursor=1`）导致 Dock 与指针同步掉帧；将焦点切离（窗口仍可见）即可恢复至 `80–90 帧/秒`。`XeMTLDriver` 描述符快照优化与 `XeGfx` `C1` 硬件光标快径候选补丁已归档在 [patches/graphics/candidates/](patches/graphics/candidates/)，已完成离线单测，待上机验证。
+**根因已定位与双端转正验收**：前台焦点激活 Tahoe `Liquid Glass` 实时背景捕获与模糊链时，`WindowServer` 主合成缓冲从失焦 `4–6 Pass / 11–13 Draw` 升至 `43–45 Pass / 147–149 Draw`。通过合并 [0003-xemtl-fast-desc-snapshot.patch](patches/graphics/0003-xemtl-fast-desc-snapshot.patch)（描述符块拷贝与 8 槽缓存，2 s `desc writes` 下降 `77%–81%`）与 [0004-xegfx-c1-cursor-legacy-fastpath.patch](patches/graphics/0004-xegfx-c1-cursor-legacy-fastpath.patch) + [0005-xegfx-pm-cursor-reapply.patch](patches/graphics/0005-xegfx-pm-cursor-reapply.patch)（`C1` 硬件光标 `1373 us` 零超时启用并兼容 S0ix `mode=3` 唤醒重应用），系统设置获焦时 Dock 滑动由 `48.65` 提升至 `55.99`（仅 `XeMTL`）→ **`60.43 帧/秒`**（+`C1`，+`24.2%`），且 120 Hz 指针位移完全解耦至硬件寄存器；60 秒 S0ix `mode=3` 睡眠/唤醒回归确认 `C10: 99%`、零超时且醒后直接恢复桌面。
 
 <details>
 <summary>查看 120 Hz 实机截图</summary>
@@ -101,7 +101,7 @@
 ## 后续验证
 
 - [ ] **去外设纯电池长睡与 PMC 压降。** 拔除 USB 外设复测整晚 `mode=3` 电池消耗、DarkWake 次数与次日电源键唤醒，并排查剩余 `11` 项 PMC 阻塞域（欢迎开发者通过 `CONTRIBUTING.md` 认领并提交 PR）。
-- [ ] **上机实测掉帧与硬件光标补丁。** 在最新 `XeGfx`/`XeMTL` 基线上实机对比 [patches/graphics/candidates/](patches/graphics/candidates/) 中两枚候选补丁，确认改善后合入主线补丁栈。
+- [x] **上机实测掉帧与硬件光标补丁（2026-12-01 已完成）。** `XeMTLDriver` 描述符加速与 `C1` 120 Hz 硬件光标（含 S0ix 唤醒重应用）已通过单变量实机 A/B 验收与 60 s `mode=3` 睡眠唤醒回归，并转正合入 [patches/graphics/](patches/graphics/)。
 - [ ] **单变量验证可选实验外设。** 实机测试 BayHub SD 冷启动读卡（`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`）与 ELAN 指纹（`RidgeKey 1.1.1`），通过后按源码 PR 规范合入。
 
 ## 上游项目

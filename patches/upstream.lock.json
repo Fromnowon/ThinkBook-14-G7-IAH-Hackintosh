@@ -96,12 +96,16 @@
           "status": "production"
         },
         {
-          "file": "patches/graphics/candidates/01-xemtl-fast-desc-snapshot.patch",
-          "status": "candidate"
+          "file": "patches/graphics/0003-xemtl-fast-desc-snapshot.patch",
+          "status": "production"
         },
         {
-          "file": "patches/graphics/candidates/02-xegfx-c1-cursor-legacy-fastpath.patch",
-          "status": "candidate"
+          "file": "patches/graphics/0004-xegfx-c1-cursor-legacy-fastpath.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0005-xegfx-pm-cursor-reapply.patch",
+          "status": "production"
         }
       ]
     }

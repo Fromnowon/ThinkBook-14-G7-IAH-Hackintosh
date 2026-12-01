@@ -11,8 +11,7 @@
 | [voodoo-i2c/lpss-pm/](voodoo-i2c/lpss-pm/) | `VoodooI2C` (`2.9.1`) | `0001-controller-lpss-d3-pm.patch` — **已固化生产**：`I2C0` (`8086:7778`) LPSS PCI D3 PM 电源门控与上下文恢复，消除睡眠阻塞 |
 | [voodoo-i2c/gpio-intc105e/](voodoo-i2c/gpio-intc105e/) | `VoodooGPIO` (`733dc8`) | `0001-voodoogpio-intel.patch` + `VoodooGPIOMeteorLakeP.*` — **已固化生产**：Intel Arrow/Meteor Lake `INTC105E` GPIO 中断与 3-bit PAD_OWN 适配 |
 | [voodoo-i2c/goodix-hid/](voodoo-i2c/goodix-hid/) | `VoodooI2CHID` (`a478fd6`) | `0001-device.patch` · `0002-goodix-wake.patch` + [GoodixReportFix.hpp](voodoo-i2c/goodix-hid/GoodixReportFix.hpp) + [replay.cpp](voodoo-i2c/goodix-hid/replay.cpp) — **已固化生产**：`GXTP5100` 单帧坐标跳点纠正与睡眠门控状态复位 |
-| [graphics/](graphics/) | `XeGfx` / `ArrowWhatever` (`555fbb2f`) | `0001-120hz-clock.patch`（`1 kHz` 像素时钟容差，**已固化生产**）· `0002-xegfxdisplay-b1-persist.patch`（`B1` 跨重启亮度记忆，**已固化生产**） |
-| [graphics/candidates/](graphics/candidates/) | `XeMTLDriver` / `XeGfx` | `01-xemtl-fast-desc-snapshot.patch` · `02-xegfx-c1-cursor-legacy-fastpath.patch` — **候选待实机对比（尚未合入默认分发）** |
+| [graphics/](graphics/) | `XeGfx` / `ArrowWhatever` (`555fbb2f`) / `XeMTLDriver` | `0001-120hz-clock.patch`（`1 kHz` 像素时钟容差，**已固化生产**）· `0002-xegfxdisplay-b1-persist.patch`（`B1` 跨重启亮度记忆，**已固化生产**）· `0003-xemtl-fast-desc-snapshot.patch`（`XeMTL` 描述符块拷贝与 8 槽缓存，**已实机验收**）· `0004-xegfx-c1-cursor-legacy-fastpath.patch` + `0005-xegfx-pm-cursor-reapply.patch`（`C1` 硬件光标 `1373 us` 免超时快径与 S0ix 唤醒重应用，**已实机验收**） |
 
 ## 许可与声明
 

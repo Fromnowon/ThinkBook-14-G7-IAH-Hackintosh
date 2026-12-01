@@ -1,0 +1,21 @@
+--- a/shim/src/i915/xg_i915_pm.c
++++ b/shim/src/i915/xg_i915_pm.c
+@@ -14,6 +14,8 @@
+ #include "xg_i915.h"
+ #include "xg_dma.h"
+ 
++extern void xg_kms_cursor_reapply(void);
++
+ static struct pci_dev *
+ xg_pm_find_pdev(struct drm_i915_private **i915_out)
+ {
+@@ -174,6 +176,9 @@
+ 		tr->comp_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
+ 	}
+ 
++	if (tr->res_rc == 0)
++		xg_kms_cursor_reapply();
++
+ 	for_each_gt(gt, i915, i)
+ 		if (intel_gt_is_wedged(gt))
+ 			tr->post_wedged |= (1 << i);
