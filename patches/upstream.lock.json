@@ -110,6 +110,14 @@
         {
           "file": "patches/graphics/0006-xemtl-window-anim-pipelining.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0007-xegfxaccel-dm-dup-willsleep-guard.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0008-xegfx-darkwake-d3-ioctl-gate.patch",
+          "status": "production"
         }
       ]
     }

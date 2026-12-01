@@ -96,7 +96,7 @@ bool ThinkBookECWake::start(IOService *provider) {
     setProperty("IOPlatformQuiesceAction", static_cast<unsigned long long>(kQuiesceActionPriority), 32);
     setProperty("IOPlatformWakeAction", static_cast<unsigned long long>(kWakeActionPriority), 32);
     setProperty("IOPlatformActiveAction", static_cast<unsigned long long>(kActiveActionPriority), 32);
-    setProperty("Version", "1.1.0");
+    setProperty("Version", "1.2.0");
     setProperty("EcmmMapped", fEcmmPtr != nullptr);
     setProperty("LidFound", fLidDev != nullptr);
 
@@ -106,7 +106,7 @@ bool ThinkBookECWake::start(IOService *provider) {
     publishTelemetry();
     registerService();
 
-    IOLog("ThinkBookECWake: v1.1.0 started (wakeCap=0x%x ecmm=%d lid=%d)\n",
+    IOLog("ThinkBookECWake: v1.2.0 started (wakeCap=0x%x ecmm=%d lid=%d)\n",
           static_cast<unsigned int>(fWakeCapRet),
           fEcmmPtr != nullptr ? 1 : 0,
           fLidDev != nullptr ? 1 : 0);
@@ -137,6 +137,24 @@ void ThinkBookECWake::timerFired(OSObject *owner, IOTimerEventSource *sender) {
     auto *self = OSDynamicCast(ThinkBookECWake, owner);
     if (!self) {
         return;
+    }
+
+    // ACPI 已恢复运行：此处严禁碰 0x62/0x66 EC 端口，仅通过只读 ECMM MMIO 复核延迟到达的唤醒位
+    if (!self->fLastWakePromoted &&
+        (self->fWakeGpe6d & kGpe6eMask) != 0 &&
+        self->fDeferredChecks < 2U) {
+        ++self->fDeferredChecks;
+        bool hasUserWake = false;
+        self->evaluateWakeSignals(&hasUserWake);
+        if (hasUserWake) {
+            self->fWakeDeferredHit = true;
+        } else if (self->fDeferredChecks == 1U) {
+            self->publishTelemetry();
+            if (self->fTimer) {
+                self->fTimer->setTimeoutMS(120);
+            }
+            return;
+        }
     }
 
     if (self->fNeedLidNotify) {
@@ -260,9 +278,12 @@ void ThinkBookECWake::onSleep() {
     fArmed = true;
     fNeedLidNotify = false;
     fLastWakePromoted = false;
+    fWakeDeferredHit = false;
     fPromoteStage = 0;
+    fDeferredChecks = 0;
     fLastUserWakeReason = "(none)";
     fPreWaitMs = 0;
+    fWakePollWaitMs = 0;
     fPreSleepCount = 0;
     fQuiesceDrainedCount = 0;
     fWakeCount = 0;
@@ -340,18 +361,11 @@ void ThinkBookECWake::onActive() {
     fWakeEcmmB8 = readEcmm8(kEcmmLidOffset);
 }
 
-void ThinkBookECWake::onWake() {
-    if (!fArmed) {
-        return;
+void ThinkBookECWake::evaluateWakeSignals(bool *outHasUserWake) {
+    if (fEcmmPtr) {
+        fWakeEcmmA4 = readEcmm8(kEcmmWakOffset);
+        fWakeEcmmB8 = readEcmm8(kEcmmLidOffset);
     }
-    fArmed = false;
-    ++fCycleCount;
-
-    uint8_t sc = ioRead8(kEcCmdPort);
-    if ((fWakeGpe6d & kGpe6eMask) != 0 || (sc != 0xFF && (sc & (kEcObf | kEcSciEvt)) != 0)) {
-        drainEcQueries(5000U, fWakeQueries, kMaxWakeQueries, &fWakeCount, &fWakeTimedOut);
-    }
-    clearEcGpeStatus();
 
     bool saw33 = false;
     bool saw15 = false;
@@ -368,23 +382,94 @@ void ThinkBookECWake::onWake() {
     bool lidEdge = ((fWakeEcmmB8 ^ fEcmmB8AtQuiesce) & kLidClosedMask) != 0;
 
     fNeedLidNotify = saw15 || lidEdge || ((newWak & kWakLid) != 0);
+
+    bool promoted = false;
+    const char *reason = "(none)";
+    if (saw33 || (newWak & kWakPwrBtn) != 0) {
+        promoted = true;
+        reason = "PowerButton";
+    } else if (fNeedLidNotify && lidOpen) {
+        promoted = true;
+        reason = "LidOpen";
+    } else if ((newWak & kWakKbd) != 0) {
+        promoted = true;
+        reason = "Keyboard";
+    }
+
+    if (promoted) {
+        fLastWakePromoted = true;
+        if (fPromoteStage == 0) {
+            fPromoteStage = 1;
+        }
+        fLastUserWakeReason = reason;
+    }
+    if (outHasUserWake) {
+        *outHasUserWake = promoted;
+    }
+}
+
+void ThinkBookECWake::onWake() {
+    if (!fArmed) {
+        return;
+    }
+    fArmed = false;
+    ++fCycleCount;
+
+    fNeedLidNotify = false;
     fLastWakePromoted = false;
+    fWakeDeferredHit = false;
     fPromoteStage = 0;
+    fDeferredChecks = 0;
+    fWakePollWaitMs = 0;
+    fWakeTimedOut = false;
     fLastUserWakeReason = "(none)";
 
-    if (saw33 || (newWak & kWakPwrBtn) != 0) {
-        fLastWakePromoted = true;
-        fPromoteStage = 1;
-        fLastUserWakeReason = "PowerButton";
-    } else if (fNeedLidNotify && lidOpen) {
-        fLastWakePromoted = true;
-        fPromoteStage = 1;
-        fLastUserWakeReason = "LidOpen";
-    } else if ((newWak & kWakKbd) != 0) {
-        fLastWakePromoted = true;
-        fPromoteStage = 1;
-        fLastUserWakeReason = "Keyboard";
+    const bool gpe6eFired = (fWakeGpe6d & kGpe6eMask) != 0;
+    uint8_t sc = ioRead8(kEcCmdPort);
+    if (gpe6eFired || (sc != 0xFF && (sc & (kEcObf | kEcSciEvt)) != 0)) {
+        bool stepTimedOut = false;
+        drainEcQueries(kWakeEcIbfWaitUsec, fWakeQueries, kMaxWakeQueries, &fWakeCount, &stepTimedOut);
+        if (stepTimedOut) {
+            fWakeTimedOut = true;
+        }
     }
+
+    bool hasUserWake = false;
+    evaluateWakeSignals(&hasUserWake);
+
+    // 仅在硬件确认 GPE 0x6E 触发（或 EC 端口短暂超时/未就绪）且尚未识别人工唤醒时执行有界轮询；
+    // RTC / 网络维护 DarkWake（GPE 0x6E 未置位）零额外等待、零误促。
+    if (!hasUserWake && (gpe6eFired || fWakeTimedOut || sc == 0xFF)) {
+        uint32_t nonUserTailMs = 0;
+        while (fWakePollWaitMs < kWakePollMaxMsNoQuery) {
+            if (fWakeCount > 0U && nonUserTailMs >= kWakePollTailMsAfterNonUser) {
+                break;
+            }
+            IODelay(kWakePollStepUsec);
+            fWakePollWaitMs += kWakePollStepMs;
+
+            uint32_t prevCount = fWakeCount;
+            sc = ioRead8(kEcCmdPort);
+            if (sc != 0xFF && (sc & (kEcObf | kEcSciEvt)) != 0) {
+                bool stepTimedOut = false;
+                drainEcQueries(kWakeEcIbfWaitUsec, fWakeQueries, kMaxWakeQueries, &fWakeCount, &stepTimedOut);
+                if (stepTimedOut) {
+                    fWakeTimedOut = true;
+                }
+            }
+            evaluateWakeSignals(&hasUserWake);
+            if (hasUserWake) {
+                break;
+            }
+            if (fWakeCount > prevCount) {
+                nonUserTailMs = 0;
+            } else if (fWakeCount > 0U) {
+                nonUserTailMs += kWakePollStepMs;
+            }
+        }
+    }
+
+    clearEcGpeStatus();
 
     if (fTimer) {
         fTimer->setTimeoutMS(80);
@@ -480,6 +565,8 @@ void ThinkBookECWake::publishTelemetry() {
     setProperty("LastWakeEcmmB8", fFmtBuf);
 
     setProperty("LastWakeDrainedCount", static_cast<unsigned long long>(fWakeCount), 32);
+    setProperty("LastWakePollWaitMs", static_cast<unsigned long long>(fWakePollWaitMs), 32);
+    setProperty("LastWakeDeferredHit", fWakeDeferredHit);
     setProperty("LastWakeTimedOut", fWakeTimedOut);
     setProperty("LastWakePromoted", fLastWakePromoted);
     setProperty("LastUserWakeReason", fLastUserWakeReason);

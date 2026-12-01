@@ -1,0 +1,203 @@
+--- a/shim/src/xnu/xg_fd.cpp
++++ b/shim/src/xnu/xg_fd.cpp
+@@ -24,8 +24,18 @@
+ #include "xg_fd.h"
+ 
+ extern "C" int xg_sleep_exec_enter(unsigned long cmd);
++extern "C" int xg_sleep_wait_gate(unsigned long cmd);
+ extern "C" void xg_sleep_exec_exit(void);
+ 
++static inline bool
++xg_fd_is_wait_ioctl(unsigned long cmd)
++{
++	if (IOCGROUP(cmd) != 'd')
++		return false;
++	const unsigned long nr = cmd & 0xff;
++	return (nr == 0xc3 || nr == 0xca || nr == 0x6c);
++}
++
+ /* XNU's struct selinfo is opaque to kexts; a zeroed one is valid, selrecord sets it up on first use */
+ #define XG_FD_SELINFO_SIZE 128
+ struct xg_fd_sel {
+@@ -199,17 +209,22 @@
+ static int
+ xg_fd_d_open(dev_t dev, int flags, int devtype, struct proc *p)
+ {
+-	int inst = xg_fd_inst_of(dev);
++	int inst = xg_fd_inst_of(dev), error;
+ 
+ 	if (inst < 0)
+ 		return (ENXIO);
+-	return (xg_fd_errno(xg_fd_dev_open(inst, flags)));
++	error = xg_sleep_exec_enter(0x00ff0001UL);
++	if (error != 0)
++		return (error);
++	error = xg_fd_errno(xg_fd_dev_open(inst, flags));
++	xg_sleep_exec_exit();
++	return (error);
+ }
+ 
+ static int
+ xg_fd_d_close(dev_t dev, int flags, int devtype, struct proc *p)
+ {
+-	int inst = xg_fd_inst_of(dev);
++	int inst = xg_fd_inst_of(dev), error;
+ 
+ 	if (inst < 0)
+ 		return (0);
+@@ -219,7 +234,11 @@
+ 		selthreadclear((struct selinfo *)xg_fd_sels[inst].si);
+ 	bzero(&xg_fd_sels[inst], sizeof(xg_fd_sels[inst]));
+ 	IOLockUnlock(xg_fd_sel_lock);
+-	return (xg_fd_errno(xg_fd_dev_close(inst)));
++	const bool gated = (xg_sleep_exec_enter(0x00ff0002UL) == 0);
++	error = xg_fd_errno(xg_fd_dev_close(inst));
++	if (gated)
++		xg_sleep_exec_exit();
++	return (error);
+ }
+ 
+ static int
+@@ -265,17 +284,14 @@
+ 
+ 	if (inst < 0)
+ 		return (ENXIO);
+-	const unsigned long nr = cmd & 0xff;
+-	const bool sleep_gate = (nr == 0x69 || nr == 0x54);
+-	if (sleep_gate) {
+-		int gerr = xg_sleep_exec_enter(cmd);
+-		if (gerr != 0)
+-			return gerr;
+-	}
++	const bool wait_io = xg_fd_is_wait_ioctl(cmd);
++	const int gerr = wait_io ? xg_sleep_wait_gate(cmd) : xg_sleep_exec_enter(cmd);
++	if (gerr != 0)
++		return gerr;
+ 	xg_fd_rebase_wait(cmd, data, &sv);
+ 	error = xg_fd_ioctl_note(inst, cmd, xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, cmd, data, fflag)));
+ 	xg_fd_restore_wait(&sv);
+-	if (sleep_gate)
++	if (!wait_io)
+ 		xg_sleep_exec_exit();
+ 	return (error);
+ }
+@@ -310,14 +326,11 @@
+ 		const uint64_t t0 = mach_absolute_time();
+ 		uint64_t ns;
+ 
+-		const unsigned long nr = cmd & 0xff;
+-		const bool sleep_gate = (nr == 0x69 || nr == 0x54);
++		const bool wait_io = xg_fd_is_wait_ioctl(cmd);
+ 		int gated = 0;
+-		if (sleep_gate) {
+-			error = xg_sleep_exec_enter(cmd);
+-			if (error == 0)
+-				gated = 1;
+-		}
++		error = wait_io ? xg_sleep_wait_gate(cmd) : xg_sleep_exec_enter(cmd);
++		if (error == 0 && !wait_io)
++			gated = 1;
+ 		if (error == 0) {
+ 			xg_fd_rebase_wait(cmd, buf, &sv);
+ 			error = xg_fd_ioctl_note(inst, cmd, xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, cmd, buf, 0)));
+--- a/shim/src/xnu/xg_kext.cpp
++++ b/shim/src/xnu/xg_kext.cpp
+@@ -44,6 +44,7 @@
+ struct drm_i915_private;
+ struct drm_i915_private *xg_i915_dev(void);
+ int xg_sleep_exec_enter(unsigned long cmd);
++int xg_sleep_wait_gate(unsigned long cmd);
+ void xg_sleep_exec_exit(void);
+ int xg_display_disp_level(void);
+ unsigned int xg_display_vbt_get(const void **data);
+@@ -300,21 +301,22 @@
+ 	}
+ }
+ 
+-extern "C" int
+-xg_sleep_exec_enter(unsigned long cmd)
++static int
++xg_sleep_gate_enter_impl(unsigned long cmd, bool track_active)
+ {
+ 	if (!gSleepGateLock)
+ 		return 0;
+ 	uint64_t dl_max = 0;
+ 	IOLockLock(gSleepGateLock);
+ 	if (!gSleepGateClosed) {
+-		gSleepActiveExec++;
++		if (track_active)
++			gSleepActiveExec++;
+ 		IOLockUnlock(gSleepGateLock);
+ 		return 0;
+ 	}
+ 	gSleepSm.late_exec_blocked++;
+ 	uint32_t blk = gSleepSm.late_exec_blocked;
+-	if (blk <= 8 || (blk & 0x3f) == 0)
++	if (blk <= 16 || (blk & 0x3f) == 0)
+ 		xg_sleep_tl_add("core", "late_exec", (uint64_t)(cmd & 0xff), (int64_t)blk, 0);
+ 	clock_interval_to_deadline(120, NSEC_PER_SEC, &dl_max);
+ 	while (gSleepGateClosed) {
+@@ -333,11 +335,24 @@
+ 			return EINTR;
+ 		}
+ 	}
+-	gSleepActiveExec++;
++	if (track_active)
++		gSleepActiveExec++;
+ 	IOLockUnlock(gSleepGateLock);
+ 	return 0;
+ }
+ 
++extern "C" int
++xg_sleep_exec_enter(unsigned long cmd)
++{
++	return xg_sleep_gate_enter_impl(cmd, true);
++}
++
++extern "C" int
++xg_sleep_wait_gate(unsigned long cmd)
++{
++	return xg_sleep_gate_enter_impl(cmd, false);
++}
++
+ extern "C" void
+ xg_sleep_exec_exit(void)
+ {
+@@ -765,6 +780,8 @@
+ 	/* "xgGtMin" (int set_mhz or 0 to read, int *min out, int *max out): §37.29 -- XeGfxAccel raises the GPU clock floor
+ 	 * while compositor frames miss their vblank and puts it back after.  Thread context, sleeps (an SLPC request). */
+ 	if (name && name->isEqualTo("xgGtMin") && p2) {
++		if (gSleepGateClosed)
++			return kIOReturnNotReady;
+ 		const int r = xg_i915_gt_min_mhz((int)(intptr_t)p1);
+ 		*(int *)p2 = r;
+ 		if (p3)
+@@ -2239,6 +2256,10 @@
+ static int
+ xegfx_gt_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+ {
++	if (gSleepGateClosed) {
++		static const char susp[] = "suspended";
++		return SYSCTL_OUT(req, susp, sizeof(susp));
++	}
+ 	char b[256];
+ 	int n = xg_i915_gt_text(b, sizeof(b));
+ 
+@@ -2253,7 +2274,7 @@
+ static int
+ xegfx_gt_act_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+ {
+-	int v = xg_i915_gt_act_mhz();
++	int v = gSleepGateClosed ? 0 : xg_i915_gt_act_mhz();
+ 
+ 	return SYSCTL_OUT(req, &v, sizeof(v));
+ }
+@@ -2262,6 +2283,8 @@
+ static int
+ xegfx_gt_min_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+ {
++	if (gSleepGateClosed)
++		return EBUSY;
+ 	int v = xg_i915_gt_min_mhz(0), err;
+ 
+ 	err = sysctl_handle_int(nullptr, &v, 0, req);

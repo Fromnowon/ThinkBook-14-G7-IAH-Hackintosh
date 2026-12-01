@@ -9,10 +9,11 @@ class IOMemoryMap;
 class IOTimerEventSource;
 class IOWorkLoop;
 
-// ThinkBook 14 G7+ IAH（Arrow Lake-H / BIOS R6CN24WW）S0ix EC 唤醒协同驱动 v1.1.0：
+// ThinkBook 14 G7+ IAH（Arrow Lake-H / BIOS R6CN24WW）S0ix EC 唤醒协同驱动 v1.2.0：
 // 绑定独立 DarkWake 载体设备 ECWK（TBEC0001, GPE 0x6E），在睡前智能等待并排空
-// CSST=1 后约 2.0 s 到达的 _Q47 过渡查询，醒后读取 ECMM 区分电源键 / 开盖 / 键盘，
-// 仅在真实人工唤醒时通过 requestUserActive() 点亮桌面，后台查询维持静默 DarkWake。
+// CSST=1 后约 2.0 s 到达的 _Q47 过渡查询，醒后通过 25 ms EC 等待与 GPE 0x6E 有界轮询
+// 捕获长睡后延迟到达的 0x33/0x15 查询并结合只读 ECMM 复核，仅在真实人工唤醒时通过
+// requestUserActive() 点亮桌面，后台查询与 RTC 维护唤醒维持静默 DarkWake。
 class ThinkBookECWake : public IOService {
     OSDeclareDefaultStructors(ThinkBookECWake)
 
@@ -57,6 +58,13 @@ private:
     static constexpr uint32_t kMaxPreQueries = 32;
     static constexpr uint32_t kMaxWakeQueries = 16;
 
+    // 长睡后 EC 脱离深睡响应可能超过 5 ms：醒后单次等待放宽至 25 ms，仅在 GPE 0x6E 触发时有界轮询
+    static constexpr uint32_t kWakeEcIbfWaitUsec = 25000U;
+    static constexpr uint32_t kWakePollStepUsec = 5000U;
+    static constexpr uint32_t kWakePollStepMs = 5U;
+    static constexpr uint32_t kWakePollMaxMsNoQuery = 120U;
+    static constexpr uint32_t kWakePollTailMsAfterNonUser = 20U;
+
     static void timerFired(OSObject *owner, IOTimerEventSource *sender);
     static uint8_t ioRead8(uint16_t port);
     static void ioWrite8(uint16_t port, uint8_t val);
@@ -70,6 +78,7 @@ private:
                         uint32_t *outCount,
                         bool *outTimedOut);
     void clearEcGpeStatus();
+    void evaluateWakeSignals(bool *outHasUserWake);
 
     void onSleep();
     void onQuiesce();
@@ -90,12 +99,15 @@ private:
     bool fArmed{false};
     bool fNeedLidNotify{false};
     bool fLastWakePromoted{false};
+    bool fWakeDeferredHit{false};
     uint8_t fPromoteStage{0};
+    uint8_t fDeferredChecks{0};
     IOReturn fWakeCapRet{kIOReturnNotReady};
 
     uint32_t fCycleCount{0};
     uint32_t fLastSleepType{0};
     uint32_t fPreWaitMs{0};
+    uint32_t fWakePollWaitMs{0};
 
     uint8_t fEcScBeforeSleep{0};
     uint8_t fEcScAfterSleepAction{0};
