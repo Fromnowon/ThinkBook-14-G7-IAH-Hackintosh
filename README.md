@@ -1,41 +1,79 @@
-# ThinkBook 14 G7+ IAH 上的 macOS Tahoe
+<h1 align="center">ThinkBook 14 G7+ IAH</h1>
 
-**简体中文** · [English](README.en.md)
+<p align="center"><strong>macOS Tahoe 26.0 · Intel Core Ultra 9 285H · Arc 140T</strong></p>
 
-这台联想 ThinkBook 14 G7+ IAH 已在 macOS Tahoe 26.0 上用 Arc 140T 驱动 **3072 × 1920、120 Hz 的加速桌面**，并能进入 S0ix 低功耗待机。OpenCore 1.0.8 从独立 USB 启动，内置盘保留原厂 Windows 11 引导。本仓库记录这台机器上哪些功能经过验证、怎样测量，以及哪些问题仍能复现。[首份实机报告与讨论](https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1)
+<p align="center"><strong>简体中文</strong>　/　<a href="README.en.md">English</a></p>
 
-**测试配置（2026-12-01）**　联想机型 `21TK`，BIOS `R6CN24WW`，Core Ultra 9 285H（Arrow Lake-H），Arc 140T（`8086:7D51`），天马 `TMA2061` eDP 内屏，macOS 26.0（`25A354`）。下文数据均来自这一台机器。
+<p align="center">
+  <a href="#适配进度">适配进度</a> ·
+  <a href="#待机实测">待机实测</a> ·
+  <a href="#已知问题">已知问题</a> ·
+  <a href="#下一步计划">下一步计划</a> ·
+  <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">实机讨论 ↗</a>
+</p>
 
-## 已验证的进度
+这台 ThinkBook 已能在内屏上运行 **3072 × 1920、120 Hz 的硬件加速桌面**，也能进入 S0ix 低功耗待机。OpenCore 1.0.8 从外置 U 盘启动，内置盘保留原厂 Windows 11 引导。当前重点是桌面掉帧和无外设时的整晚耗电。
 
-| 项目 | 实机结果 |
-| --- | --- |
-| 核显与内屏 | XeGfx 和 XeMTL 支持 WindowServer 硬件合成。内屏在 120 Hz 下使用 HBR3 ×4 无压缩链路。调试时发现请求与实际像素时钟仅差 1 kHz，旧的精确相等检查却会拒绝已成功切换的模式。 |
-| 睡眠与唤醒 | GPU 能随系统挂起并恢复。短睡测得 CPU 封装处于 C10 的时间约占 99%，平台处于 SLP_S0 的时间约占 91–93%。启用嵌入式控制器的唤醒事件后，已验证短按物理电源键可唤醒。 |
-| 有线与无线 | 板载 I219-V（`8086:57A1`）可协商千兆，睡眠时能关闭相应硬件单元。BE200（`8086:272B`）可关联 Wi-Fi、获得 IP，睡中进入 D3hot，醒后自动重连。板载蓝牙已启用。 |
-| 触控板与音频 | Goodix GXTP5100 使用 GPIO 中断，I2C 控制器和触控板均通过睡醒测试。Realtek ALC257 在 SimpleHDA 与 AppleALC `layout-id=18` 下通过音频测试。 |
+**实测基线 · 2026-12-01**<br>
+机型 `21TK` · BIOS `R6CN24WW` · Tahoe `25A354` · 天马 `TMA2061` eDP 内屏。以下数据均来自这一台机器。
 
-### 待机功耗是怎样测的
+## 适配进度
 
-| 工况 | 读数 |
-| --- | --- |
-| 满电、接交流电、保留外设，短时睡眠 | 外置 USB-C 功率计读数为 **1.60–1.61 W**。 |
-| 纯电池过夜，连接 USB Hub、U 盘、USB 网卡和接收器 | **7.35 小时内从 92% 降至 83%**，平均每小时下降约 **1.22 个百分点**。其间 5 次后台唤醒（DarkWake）后均自行回到 S0ix。这次长测早于电源键唤醒修复，结束时需要强制开机。 |
+| 硬件 | 已验证的表现 |
+| :--- | :--- |
+| **Arc 140T 核显** | XeGfx 与 XeMTL 驱动 WindowServer 硬件合成。内屏以 120 Hz 运行，使用 HBR3 ×4 无压缩链路。 |
+| **S0ix 睡眠** | GPU 随系统挂起并恢复。启用嵌入式控制器（EC）的唤醒事件后，短按电源键可从短睡中唤醒。 |
+| **I219-V 有线网卡** | 可协商千兆链路，睡眠时相应硬件单元可以断电。 |
+| **BE200 无线与蓝牙** | Wi-Fi 可关联并获得 IP，睡中进入 D3hot，醒后自动重连。板载蓝牙已启用。 |
+| **Goodix 触控板** | GXTP5100 使用 GPIO 中断，I2C 控制器与触控板均通过睡醒测试。 |
+| **Realtek 音频** | ALC257 通过 SimpleHDA 与 AppleALC 驱动，本机验证的布局为 `layout-id=18`。 |
 
-## 当前问题
+<details>
+<summary>展开查看设备 ID 与 120 Hz 调试记录</summary>
 
-- **持续更新的背景会拖慢桌面合成。** 固定窗口位置，在系统设置前台保留同一处角落动画。其下测试窗口静止时，面板每秒翻页 **99.4–106.5 次**。背景持续更新时降至 **47.5–50.6 次**。相同布局下 Finder 也能复现。触发条件已可重复，具体哪一步绘制最耗时仍在排查。
-- **无外设的整晚耗电和长睡后的手动唤醒仍待验证。** 电源键修复已通过 61 秒短睡。单独尝试开盖唤醒时，盖子与电源键共用的 EC 事件曾在入睡后 17 ms 触发误醒，因此当前配置采用电源键唤醒。
-- **两项外设仍在实验阶段。** BayHub SD 读卡器与 ELAN 指纹的用户态解锁方案均待实机验收。
+本机使用 Arrow Lake-H 平台。Arc 140T 的 PCI ID 为 `8086:7D51`，I219-V 为 `8086:57A1`，BE200 为 `8086:272B`。
+
+天马面板切换到 120 Hz 时，硬件实际像素时钟与请求值仅差 **1 kHz**。旧驱动要求两者完全相等，因而把硬件已成功应用的模式判为失败。
+
+</details>
+
+## 待机实测
+
+| 测试条件 | 实测结果 |
+| :--- | :--- |
+| **插电短睡** · 满电、保留外设 | 外置 USB-C 功率计读数 **1.60–1.61 W**。短睡测试中，CPU 封装 C10 驻留约 **99%**，平台 SLP_S0 驻留约 **91–93%**。 |
+| **纯电池过夜** · 连接 USB Hub、U 盘、USB 网卡和接收器 | **7.35 小时，电量 92% → 83%**，平均每小时下降约 **1.22 个百分点**。期间发生 5 次后台唤醒（DarkWake），每次都自行回到 S0ix。 |
+
+这次过夜测试早于电源键唤醒修复，结束时需要强制重启。修复后已验证 **61 秒短睡**可手动唤醒，整晚复测仍待完成。
+
+## 已知问题
+
+### 背景重绘时，120 Hz 桌面的实际翻页率会下降
+
+系统设置位于前台，窗口位置固定，屏幕角落保持同一处动画。仅改变下层测试窗口是否持续重绘，得到以下整屏翻页率。
+
+| 下层窗口静止 | 下层窗口持续重绘 |
+| :---: | :---: |
+| **99.4–106.5 帧/秒** | **47.5–50.6 帧/秒** |
+
+把 Finder 放在相同位置也能复现。触发条件已明确，合成过程中哪一步占时最多仍在定位。
+
+### 唤醒与外设
+
+- **开盖唤醒。** 盖子和电源键共用一个 EC 事件。单独启用开盖唤醒的实验曾在入睡后 **17 ms** 触发误醒，当前配置使用电源键唤醒。
+- **仍待实机验收。** BayHub SD 读卡器的冷启动读卡，以及 ELAN 指纹的用户态解锁。
 
 ## 下一步计划
 
-1. **复测整晚睡眠。** 固定系统和驱动版本，比较接入与拔除 USB 外设的等长电池测试。记录电量起止值、后台唤醒次数、SLP_S0 驻留，并验证长睡后能用电源键恢复桌面。
-2. **定位掉帧开销。** 沿用可以复现的窗口布局，交替使用静止和持续更新的背景，同步记录翻页间隔、WindowServer 每次提交的绘制次数，以及背景采样和模糊的耗时。
-3. **逐项验证外设，整理可复现材料。** 分别测试 SD 冷启动读卡、指纹用户态解锁。为已验证的改动整理上游版本、板级补丁、测试条件和回滚方法，方便同机型用户与上游作者复核。
+- [ ] **复测整晚睡眠。** 固定系统和驱动版本，对比有、无 USB 外设的等长电池测试。记录电量、后台唤醒次数和 SLP_S0 驻留，检查次日电源键能否恢复桌面。
+- [ ] **定位合成耗时。** 用上面的窗口布局交替测试静止与更新背景，同步记录翻页间隔、WindowServer 每次提交的绘制次数，以及背景采样和模糊的耗时。
+- [ ] **验证外设并整理补丁。** 分别测试 SD 冷启动和指纹解锁。为已验证的改动整理上游版本、板级补丁、测试条件和回滚方法。
 
 ## 上游项目
 
-图形适配建立在 XeGfx、ArrowWhatever 的显示与渲染补丁，以及社区公开的 ThinkBook framebuffer 与 Metal 实测之上。[WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 的 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl)
-
-引导与待机使用 OpenCore 和 S0ixStandby。网络、输入和音频得益于以下项目作者公开的驱动与调试记录。[OpenCorePkg](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) · [IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) · [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC)
+| 领域 | 项目与贡献 |
+| :--- | :--- |
+| 图形 | XeGfx 驱动、显示与渲染补丁，以及另一台 ThinkBook 的 framebuffer 和 Metal 实测。[WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 的 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) |
+| 引导与待机 | [OpenCorePkg](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) |
+| 网络 | [IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) |
+| 输入与音频 | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC) |
