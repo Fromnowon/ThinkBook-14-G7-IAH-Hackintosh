@@ -8,10 +8,12 @@
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
 #include <IOKit/acpi/IOACPITypes.h>
+#include <IOKit/pci/IOPCIDevice.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <libkern/libkern.h>
+#include <pexpert/pexpert.h>
 
 #define super IOService
 OSDefineMetaClassAndStructors(ThinkBookECWake, IOService)
@@ -80,6 +82,9 @@ bool ThinkBookECWake::start(IOService *provider) {
 
     findLidDevice();
 
+    uint32_t noAspmArg = 0;
+    fBe200AspmEnabled = !PE_parse_boot_argn("-nobe200aspm", &noAspmArg, sizeof(noAspmArg));
+
     fWorkLoop = IOWorkLoop::workLoop();
     if (fWorkLoop) {
         fTimer = IOTimerEventSource::timerEventSource(this, &ThinkBookECWake::timerFired);
@@ -89,6 +94,13 @@ bool ThinkBookECWake::start(IOService *provider) {
                 fTimer = nullptr;
             }
         }
+        fAspmTimer = IOTimerEventSource::timerEventSource(this, &ThinkBookECWake::aspmTimerFired);
+        if (fAspmTimer) {
+            if (fWorkLoop->addEventSource(fAspmTimer) != kIOReturnSuccess) {
+                fAspmTimer->release();
+                fAspmTimer = nullptr;
+            }
+        }
     }
 
     // Sleep/Quiesce 设为 40000（晚于 S0ixStandby 的 32768），Wake/Active 设为 20000
@@ -96,9 +108,10 @@ bool ThinkBookECWake::start(IOService *provider) {
     setProperty("IOPlatformQuiesceAction", static_cast<unsigned long long>(kQuiesceActionPriority), 32);
     setProperty("IOPlatformWakeAction", static_cast<unsigned long long>(kWakeActionPriority), 32);
     setProperty("IOPlatformActiveAction", static_cast<unsigned long long>(kActiveActionPriority), 32);
-    setProperty("Version", "1.2.1");
+    setProperty("Version", "1.2.2");
     setProperty("EcmmMapped", fEcmmPtr != nullptr);
     setProperty("LidFound", fLidDev != nullptr);
+    setProperty("BE200AspmEnabled", fBe200AspmEnabled);
 
     snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%x", static_cast<unsigned int>(fWakeCapRet));
     setProperty("WakeCapabilitySet", fFmtBuf);
@@ -106,14 +119,23 @@ bool ThinkBookECWake::start(IOService *provider) {
     publishTelemetry();
     registerService();
 
-    IOLog("ThinkBookECWake: v1.2.1 started (wakeCap=0x%x ecmm=%d lid=%d)\n",
+    if (fBe200AspmEnabled && fAspmTimer) {
+        fAspmTimer->setTimeoutMS(kAspmBootDelayMs);
+    }
+
+    IOLog("ThinkBookECWake: v1.2.2 started (wakeCap=0x%x ecmm=%d lid=%d be200Aspm=%d)\n",
           static_cast<unsigned int>(fWakeCapRet),
           fEcmmPtr != nullptr ? 1 : 0,
-          fLidDev != nullptr ? 1 : 0);
+          fLidDev != nullptr ? 1 : 0,
+          fBe200AspmEnabled ? 1 : 0);
     return true;
 }
 
 void ThinkBookECWake::stop(IOService *provider) {
+    if (fWorkLoop && fAspmTimer) {
+        fAspmTimer->cancelTimeout();
+        fWorkLoop->removeEventSource(fAspmTimer);
+    }
     if (fWorkLoop && fTimer) {
         fTimer->cancelTimeout();
         fWorkLoop->removeEventSource(fTimer);
@@ -122,6 +144,7 @@ void ThinkBookECWake::stop(IOService *provider) {
 }
 
 void ThinkBookECWake::free() {
+    OSSafeReleaseNULL(fAspmTimer);
     OSSafeReleaseNULL(fTimer);
     OSSafeReleaseNULL(fWorkLoop);
     fEcmmPtr = nullptr;
@@ -130,6 +153,75 @@ void ThinkBookECWake::free() {
     OSSafeReleaseNULL(fLidDev);
     fAcpiDev = nullptr;
     super::free();
+}
+
+void ThinkBookECWake::aspmTimerFired(OSObject *owner, IOTimerEventSource *sender) {
+    (void)sender;
+    auto *self = OSDynamicCast(ThinkBookECWake, owner);
+    if (!self) {
+        return;
+    }
+    self->applyBe200AspmL1();
+}
+
+void ThinkBookECWake::applyBe200AspmL1() {
+    if (!fBe200AspmEnabled) {
+        return;
+    }
+
+    IORegistryIterator *it = IORegistryIterator::iterateOver(gIOServicePlane, kIORegistryIterateRecursively);
+    if (!it) {
+        return;
+    }
+
+    bool found = false;
+    while (OSObject *obj = it->getNextObject()) {
+        IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, obj);
+        if (!pci) {
+            continue;
+        }
+        uint32_t vidDid = pci->configRead32(kIOPCIConfigVendorID);
+        if (vidDid != kBe200VendorDevice) {
+            continue;
+        }
+        found = true;
+
+        UInt8 pcieCap = 0;
+        if (pci->findPCICapability(kIOPCIPCIExpressCapability, &pcieCap) == 0 || pcieCap == 0) {
+            break;
+        }
+        uint32_t lnkCap = pci->configRead32(pcieCap + 0x0C);
+        uint16_t lnkCtl = pci->configRead16(pcieCap + 0x10);
+        fBe200LnkCtlBefore = lnkCtl;
+        fBe200LnkCtlAfter = lnkCtl;
+
+        // LNKCAP[11:10] bit1(0x2) 为 L1 支持位；仅当 ASPM[1:0] 被驱动清零时补写 L1 (0x2)
+        if (((lnkCap >> 10) & 0x2U) != 0 && (lnkCtl & 0x3U) == 0) {
+            uint16_t newCtl = static_cast<uint16_t>((lnkCtl & ~0x3U) | 0x2U);
+            pci->configWrite16(pcieCap + 0x10, newCtl);
+            uint16_t readBack = pci->configRead16(pcieCap + 0x10);
+            fBe200LnkCtlAfter = readBack;
+            fBe200AspmApplied = ((readBack & 0x3U) == 0x2U);
+            if (fBe200AspmApplied) {
+                ++fBe200AspmApplyCount;
+            }
+            IOLog("ThinkBookECWake: BE200 (%02x:%02x.%u) ASPM L1 applied (LNKCTL 0x%04x -> 0x%04x, count=%u)\n",
+                  static_cast<unsigned int>(pci->getBusNumber()),
+                  static_cast<unsigned int>(pci->getDeviceNumber()),
+                  static_cast<unsigned int>(pci->getFunctionNumber()),
+                  static_cast<unsigned int>(lnkCtl),
+                  static_cast<unsigned int>(readBack),
+                  static_cast<unsigned int>(fBe200AspmApplyCount));
+        } else {
+            fBe200AspmApplied = ((lnkCtl & 0x3U) == 0x2U || (lnkCtl & 0x3U) == 0x3U);
+        }
+        break;
+    }
+    it->release();
+
+    if (found) {
+        publishTelemetry();
+    }
 }
 
 void ThinkBookECWake::timerFired(OSObject *owner, IOTimerEventSource *sender) {
@@ -273,6 +365,10 @@ void ThinkBookECWake::onSleep() {
     if (sleepType != 7U) {
         fArmed = false;
         return;
+    }
+
+    if (fAspmTimer) {
+        fAspmTimer->cancelTimeout();
     }
 
     fArmed = true;
@@ -475,6 +571,9 @@ void ThinkBookECWake::onWake() {
     if (fTimer) {
         fTimer->setTimeoutMS(80);
     }
+    if (fBe200AspmEnabled && fAspmTimer) {
+        fAspmTimer->setTimeoutMS(kAspmWakeDelayMs);
+    }
 }
 
 IOReturn ThinkBookECWake::callPlatformFunction(const OSSymbol *functionName,
@@ -574,4 +673,12 @@ void ThinkBookECWake::publishTelemetry() {
 
     formatQueriesHex(fWakeQueries, fWakeCount, fFmtBuf, sizeof(fFmtBuf));
     setProperty("LastWakeQueriesHex", fFmtBuf);
+
+    setProperty("BE200AspmEnabled", fBe200AspmEnabled);
+    setProperty("BE200AspmApplied", fBe200AspmApplied);
+    setProperty("BE200AspmApplyCount", static_cast<unsigned long long>(fBe200AspmApplyCount), 32);
+    snprintf(fFmtBuf, sizeof(fFmtBuf), "0x%04x->0x%04x",
+             static_cast<unsigned int>(fBe200LnkCtlBefore),
+             static_cast<unsigned int>(fBe200LnkCtlAfter));
+    setProperty("BE200LnkCtlHex", fFmtBuf);
 }

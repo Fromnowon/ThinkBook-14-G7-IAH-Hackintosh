@@ -96,7 +96,7 @@
 			</dict>
 			<dict>
 				<key>Comment</key>
-				<string>ThinkBook 14 G7+ IAH: ECWK (TBEC0001) GPE 0x6E DarkWake carrier (paired with ThinkBookECWake v1.1.0, Darwin only)</string>
+				<string>ThinkBook 14 G7+ IAH: ECWK (TBEC0001) GPE 0x6E DarkWake carrier (paired with ThinkBookECWake v1.2.2, Darwin only)</string>
 				<key>Enabled</key>
 				<true/>
 				<key>Path</key>
@@ -1085,7 +1085,7 @@
 				<key>BundlePath</key>
 				<string>ThinkBookECWake.kext</string>
 				<key>Comment</key>
-				<string>ThinkBook 14 G7+ IAH: v1.1.0 filter background EC queries (_Q47) &amp; promote PowerButton/LidOpen/Kbd wake</string>
+				<string>ThinkBook 14 G7+ IAH: v1.2.2 filter background EC queries (_Q47), promote PowerButton/LidOpen/Kbd wake &amp; restore BE200 PCIe ASPM L1</string>
 				<key>Enabled</key>
 				<true/>
 				<key>ExecutablePath</key>
@@ -1793,7 +1793,7 @@
 				AAAAAAAAAAAAAAAAAAA=
 				</data>
 				<key>boot-args</key>
-				<string>-v keepsyms=1 debug=0x100 revpatch=sbvmm,cpuname revcpu=1 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 -ibtcompatbeta xegfx.nvram_trace=0 -xedisp=1 -s0ixd3 -s0ixnogpureset -s0ixdbg -s0ixwifipm</string>
+				<string>-v keepsyms=1 debug=0x100 revpatch=sbvmm,cpuname revcpu=1 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 -ibtcompatbeta xegfx.nvram_trace=0 xegfx.irqoff_check=0 -xedisp=1 -s0ixd3 -s0ixnogpureset -s0ixdbg -s0ixwifipm</string>
 				<key>csr-active-config</key>
 				<data>
 				QwoAAA==

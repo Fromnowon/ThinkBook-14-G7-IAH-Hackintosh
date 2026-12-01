@@ -1,0 +1,218 @@
+--- a/shim/include/xg_i915.h	2026-12-01 13:26:09
++++ b/shim/include/xg_i915.h	2026-12-02 01:12:00
+@@ -51,6 +51,7 @@
+ /* 1 when every uabi engine is idle, 0 busy, -ENODEV without an i915 device; does not sleep */
+ int xg_i915_idle(void);
+ int xg_i915_gt_text(char *out, int max);
++int xg_i915_pm_diag_text(char *out, int max);
+ int xg_i915_gt_act_mhz(void);
+ int xg_i915_gt_min_mhz(int set_mhz);
+ int xg_i915_gt_max_mhz(void);
+--- a/shim/src/i915/xg_i915_pm.c	2026-12-01 13:26:09
++++ b/shim/src/i915/xg_i915_pm.c	2026-12-02 01:12:00
+@@ -10,6 +10,11 @@
+ 
+ #include "i915_drv.h"
+ #include "gt/intel_gt.h"
++#include "gt/intel_rc6.h"
++#include "gt/intel_gt_regs.h"
++#include "display/intel_dmc_regs.h"
++#include "display/intel_display_power.h"
++#include "i915_reg.h"
+ 
+ #include "xg_i915.h"
+ #include "xg_dma.h"
+@@ -185,3 +190,42 @@
+ 
+ 	return (first_err);
+ }
++
++int
++xg_i915_pm_diag_text(char *out, int max)
++{
++	struct drm_i915_private *i915 = NULL;
++	struct pci_dev *pdev;
++	struct intel_gt *gt;
++	struct intel_uncore *u;
++	u64 rc6_us = 0;
++	u32 mc6_raw = 0;
++	int gt_wake = -1, rc6_en = 0;
++	int rpm_wake = 0;
++	u32 dc_en = 0, dc5 = 0, dc6 = 0, dc_state = 0;
++
++	pdev = xg_pm_find_pdev(&i915);
++	if (pdev == NULL || i915 == NULL)
++		return (-ENODEV);
++	u = &i915->uncore;
++
++	gt = to_gt(i915);
++	if (gt != NULL) {
++		rc6_en = gt->rc6.enabled ? 1 : 0;
++		gt_wake = atomic_read(&gt->wakeref.count);
++		if (rc6_en)
++			rc6_us = intel_rc6_residency_us(&gt->rc6, INTEL_RC6_RES_RC6);
++	}
++	rpm_wake = atomic_read(&i915->runtime_pm.wakeref_count);
++	mc6_raw = intel_uncore_read(u, MTL_MEDIA_MC6);
++	dc_en = intel_uncore_read(u, DC_STATE_EN);
++	dc5 = intel_uncore_read(u, TGL_DMC_DEBUG_DC5_COUNT);
++	dc6 = intel_uncore_read(u, TGL_DMC_DEBUG_DC6_COUNT);
++	dc_state = i915->display.power.domains.dc_state;
++
++	return (snprintf(out, max,
++	    "rc6_en=%d rc6_us=%llu gt_wake=%d mc6_raw=%u "
++	    "rpm_wake=0x%x dc_en=0x%x dc_st=0x%x dc5=%u dc6=%u p_psr=%d",
++	    rc6_en, (unsigned long long)rc6_us, gt_wake, mc6_raw,
++	    rpm_wake, dc_en, dc_state, dc5, dc6, i915->display.params.enable_psr));
++}
+--- a/shim/src/xnu/xg_kext.cpp	2026-12-01 18:57:34
++++ b/shim/src/xnu/xg_kext.cpp	2026-12-02 01:12:00
+@@ -28,6 +28,7 @@
+ #include <mach/kmod.h>
+ #include <sys/errno.h>
+ #include <sys/sysctl.h>
++#include <pexpert/pexpert.h>
+ #include <string.h>
+ #include "xg_i915.h"
+ #include "xg_fd.h"
+@@ -1841,7 +1842,9 @@
+ 		thread_call_enter(gTraceCall);
+ 	}
+ 	/* xegfx.irqoff_check=0 turns the checker off: N-290 passed with it, is its 20 ms wakeup the fix? */
+-	if (gIrqoffCall && !xg_env_has("xegfx.irqoff_check=0") && OSCompareAndSwap(0, 1, &gIrqoffArmed))
++	int irqoff_arg = 1;
++	(void)PE_parse_boot_argn("xegfx.irqoff_check", &irqoff_arg, sizeof(irqoff_arg));
++	if (gIrqoffCall && irqoff_arg != 0 && !xg_env_has("xegfx.irqoff_check=0") && OSCompareAndSwap(0, 1, &gIrqoffArmed))
+ 		xg_irqoff_check(nullptr, nullptr);
+ 	if (gWdogCall && gWdog > 0) {
+ 		uint64_t dl;
+@@ -2295,7 +2298,120 @@
+ }
+ SYSCTL_PROC(_debug, OID_AUTO, xegfx_gt_min, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
+     xegfx_gt_min_sysctl, "I", "GPU minimum clock, MHz (write to set; i915 clamps it to RPn..max)");
++static int
++xegfx_pm_diag_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
++{
++	if (xg_sleep_exec_enter(0x504D0001u) != 0)
++		return EBUSY;
++	char *b = (char *)IOMalloc(512);
++	if (b == nullptr) {
++		xg_sleep_exec_exit();
++		return ENOMEM;
++	}
++	int n = xg_i915_pm_diag_text(b, 512);
++	xg_sleep_exec_exit();
++	if (n < 0) {
++		IOFree(b, 512);
++		return ENODEV;
++	}
++	if (n >= 512)
++		n = 511;
++	int err = SYSCTL_OUT(req, b, (size_t)n + 1);
++	IOFree(b, 512);
++	return err;
++}
++SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
++    xegfx_pm_diag_sysctl, "A", "Read-only GPU PM diagnostics: GT0 RC6, GT1 Media MC6, DMC DC5/DC6");
++static inline uint64_t
++xg_rdmsr64(uint32_t msr)
++{
++	uint32_t lo = 0, hi = 0;
++	__asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
++	return ((uint64_t)hi << 32) | (uint64_t)lo;
++}
++static int
++xegfx_pcie_diag_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
++{
++	const size_t cap = 4096;
++	char *buf = (char *)IOMalloc(cap);
++	if (!buf)
++		return ENOMEM;
++	size_t off = 0;
++
++	uint64_t e2 = xg_rdmsr64(0xE2);
++	uint64_t hwp = xg_rdmsr64(0x774);
++	uint64_t hwp_pkg = xg_rdmsr64(0x772);
++	off += (size_t)snprintf(buf + off, cap - off,
++	    "MSR_E2=0x%llx(lim=%llu,lock=%llu) HWP_REQ=0x%llx(epp=0x%llx,min=%llu,max=%llu) HWP_PKG=0x%llx\n",
++	    (unsigned long long)e2, (unsigned long long)(e2 & 0xFu), (unsigned long long)((e2 >> 15) & 1u),
++	    (unsigned long long)hwp, (unsigned long long)((hwp >> 24) & 0xFFu),
++	    (unsigned long long)(hwp & 0xFFu), (unsigned long long)((hwp >> 8) & 0xFFu),
++	    (unsigned long long)hwp_pkg);
++
++	OSDictionary *match = IOService::serviceMatching("IOPCIDevice");
++	if (match) {
++		OSIterator *it = IOService::getMatchingServices(match);
++		if (it) {
++			OSObject *obj;
++			while ((obj = it->getNextObject()) != nullptr && off + 128 < cap) {
++				IOPCIDevice *dev = OSDynamicCast(IOPCIDevice, obj);
++				if (!dev)
++					continue;
++				uint8_t bus = dev->getBusNumber();
++				uint8_t slot = dev->getDeviceNumber();
++				uint8_t func = dev->getFunctionNumber();
++				uint32_t id = dev->configRead32(0x00);
++				uint16_t vid = (uint16_t)(id & 0xFFFFu);
++				uint16_t did = (uint16_t)((id >> 16) & 0xFFFFu);
++				UInt8 pmOff = 0, pcieOff = 0;
++				uint32_t l1pmOff = 0;
++				uint16_t pmcsr = 0xFFFFu, lnkctl = 0xFFFFu, devctl2 = 0xFFFFu;
++				uint32_t l1ctl1 = 0xFFFFFFFFu;
+ 
++				dev->findPCICapability(kIOPCIPowerManagementCapability, &pmOff);
++				if (pmOff)
++					pmcsr = dev->configRead16(pmOff + 4);
++				dev->findPCICapability(kIOPCIPCIExpressCapability, &pcieOff);
++				if (pcieOff) {
++					lnkctl = dev->configRead16(pcieOff + 0x10);
++					devctl2 = dev->configRead16(pcieOff + 0x28);
++				}
++				uint32_t ecap = 0x100;
++				for (int hops = 0; hops < 48 && ecap >= 0x100 && ecap < 0xFF0; hops++) {
++					uint32_t hdr = dev->extendedConfigRead32(ecap);
++					if (hdr == 0 || hdr == 0xFFFFFFFFu)
++						break;
++					if ((hdr & 0xFFFFu) == 0x001Eu) {
++						l1pmOff = ecap;
++						l1ctl1 = dev->extendedConfigRead32(ecap + 0x08);
++						break;
++					}
++					uint32_t next = (hdr >> 20) & 0xFFCu;
++					if (next == 0 || next == ecap)
++						break;
++					ecap = next;
++				}
++				const char *nm = dev->getName();
++				int dstate = (pmcsr != 0xFFFFu) ? (int)(pmcsr & 3u) : -1;
++				int aspm = (lnkctl != 0xFFFFu) ? (int)(lnkctl & 3u) : -1;
++				int clkpm = (lnkctl != 0xFFFFu) ? (int)((lnkctl >> 8) & 1u) : -1;
++				int ltr = (devctl2 != 0xFFFFu) ? (int)((devctl2 >> 10) & 1u) : -1;
++				int l1sub = (l1pmOff != 0 && l1ctl1 != 0xFFFFFFFFu) ? (int)(l1ctl1 & 0xFu) : -1;
++				off += (size_t)snprintf(buf + off, cap - off,
++				    "%02x:%02x.%x %04x:%04x %-8s D=%d PMCSR=%04x ASPM=%d ClkPM=%d LTR=%d L1PM=%d\n",
++				    bus, slot, func, vid, did, nm ? nm : "?",
++				    dstate, pmcsr, aspm, clkpm, ltr, l1sub);
++			}
++			it->release();
++		}
++	}
++	int err = SYSCTL_OUT(req, buf, off + 1);
++	IOFree(buf, cap);
++	return err;
++}
++SYSCTL_PROC(_debug, OID_AUTO, xegfx_pcie_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
++    xegfx_pcie_diag_sysctl, "A", "Read-only PCIe ASPM/L1PM/PMCSR and CPU MSR 0xE2/HWP dump");
++
+ /* §32.10: per-stage i915 execbuffer timing (i915_gem_execbuffer.c overlay); the maxes restart at every read */
+ extern "C" int xg_eb_stats_text(char *out, int max);
+ static int
+@@ -2493,6 +2609,8 @@
+ 	&sysctl__debug_xegfx_gt,
+ 	&sysctl__debug_xegfx_gt_act,
+ 	&sysctl__debug_xegfx_gt_min,
++	&sysctl__debug_xegfx_pm_diag,
++	&sysctl__debug_xegfx_pcie_diag,
+ };
+ 
+ /* Linux's struct va_format, the argument of "%pV" */

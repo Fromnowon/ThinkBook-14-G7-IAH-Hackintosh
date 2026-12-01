@@ -118,6 +118,10 @@
         {
           "file": "patches/graphics/0008-xegfx-darkwake-d3-ioctl-gate.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0009-xegfx-irqoff-bootarg-and-pm-diag.patch",
+          "status": "production"
         }
       ]
     }

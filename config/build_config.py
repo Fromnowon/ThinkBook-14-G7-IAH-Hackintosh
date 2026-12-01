@@ -457,7 +457,7 @@ def assemble_config(random_smbios: bool = False) -> dict:
         ("SSDT-DEEPIDLE.aml", True, "S0ixStandby: expose _SB.LPS0 & _GPE.LXEN for Deep Idle Type 7 (Darwin only)"),
         ("SSDT-GPRW-ThinkBook.aml", True, "ThinkBook 14 G7+ IAH: block XHCI/TXHC/GLAN/HDAS/XDCI/0x6D instant wake (Darwin only)"),
         ("SSDT-BATFULL-ThinkBook.aml", True, "ThinkBook 14 G7+ IAH: BAT1 full capacity compensation (Darwin only)"),
-        ("SSDT-ECWAKE-ThinkBook.aml", True, "ThinkBook 14 G7+ IAH: ECWK (TBEC0001) GPE 0x6E DarkWake carrier (paired with ThinkBookECWake v1.1.0, Darwin only)"),
+        ("SSDT-ECWAKE-ThinkBook.aml", True, "ThinkBook 14 G7+ IAH: ECWK (TBEC0001) GPE 0x6E DarkWake carrier (paired with ThinkBookECWake v1.2.2, Darwin only)"),
     ]
     cfg["ACPI"]["Add"] = [
         {"Comment": desc, "Enabled": en, "Path": name}
@@ -595,7 +595,7 @@ def assemble_config(random_smbios: bool = False) -> dict:
         ("BrightnessKeys.kext", True, "Acidanthera BrightnessKeys 1.0.3 (EC brightness Fn keys without WhateverGreen)", "Contents/MacOS/BrightnessKeys", None),
         ("ReYogaSMC.kext", True, "ReYogaSMC v2.2.1 (Lenovo VPC2004 battery/power/Fn keys)", "Contents/MacOS/ReYogaSMC", None),
         ("S0ixStandby.kext", True, "S0ixStandby v0.5.15 (Modern Standby LPS0 _DSM, Stage 1)", "Contents/MacOS/S0ixStandby", None),
-        ("ThinkBookECWake.kext", True, "ThinkBook 14 G7+ IAH: v1.1.0 filter background EC queries (_Q47) & promote PowerButton/LidOpen/Kbd wake", "Contents/MacOS/ThinkBookECWake", None),
+        ("ThinkBookECWake.kext", True, "ThinkBook 14 G7+ IAH: v1.2.2 filter background EC queries (_Q47), promote PowerButton/LidOpen/Kbd wake & restore BE200 PCIe ASPM L1", "Contents/MacOS/ThinkBookECWake", None),
         ("WhateverGreen.kext", False, "Disabled for XeGfx native i915 stack", "Contents/MacOS/WhateverGreen", None),
         ("UEFIGraphicsFB.kext", False, "Disabled so XeGfxIntelFB/XeGfxDisplay drives GFX0", "Contents/MacOS/UEFIGraphicsFB", None),
         ("CpuTopologyRebuild.kext", False, "Optional experimental Arrow Lake topology helper", "Contents/MacOS/CpuTopologyRebuild", None),
@@ -652,7 +652,7 @@ def assemble_config(random_smbios: bool = False) -> dict:
         "SystemAudioVolume": b"\x46",
         "bluetoothExternalDongleFailed": b"\x00",
         "bluetoothInternalControllerInfo": b"\x00" * 14,
-        "boot-args": "-v keepsyms=1 debug=0x100 revpatch=sbvmm,cpuname revcpu=1 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 -ibtcompatbeta xegfx.nvram_trace=0 -xedisp=1 -s0ixd3 -s0ixnogpureset -s0ixdbg -s0ixwifipm",
+        "boot-args": "-v keepsyms=1 debug=0x100 revpatch=sbvmm,cpuname revcpu=1 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 -ibtcompatbeta xegfx.nvram_trace=0 xegfx.irqoff_check=0 -xedisp=1 -s0ixd3 -s0ixnogpureset -s0ixdbg -s0ixwifipm",
         "csr-active-config": bytes.fromhex("430A0000"),
         "prev-lang:kbd": b"zh-Hans:252",
         "run-efi-updater": "No",

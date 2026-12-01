@@ -18,7 +18,7 @@
 
 | 日用适配估计 | 包含哪些功能 |
 | --- | --- |
-| 🟩 **90% 已可用** | **显示与输入**：Arc 140T 驱动 3072 × 1920 @ 120 Hz 内屏并支持 `B1` 跨重启亮度记忆、`C1` 120 Hz 硬件光标（`1373 us` 零超时启用）与 `XeMTL` 描述符快照加速（写入降 `77%–81%`）；Goodix `GXTP5100`（GPIO 中断、防跳点与 `I2C0` LPSS D3 PM 唤醒）、内建键盘、亮度键与电池正常。<br>**联网与声音**：I219-V v4 千兆有线（归位内建 `en0`）、BE200 Wi-Fi 7（`en2` 关联与 D3hot 重连）及蓝牙 `v2.5.3`、`ALC257`（`SimpleHDA + AppleALC`）、`UTBMap`（XHCI 11 + TXHC 2）。<br>**引导与睡眠**：外置 U 盘 OpenCore 1.0.8 默认 `3s` 引导并保留原厂 Win11，开机默认常驻 `mode=3` S0ix 挂起，`ECWK + ThinkBookECWake v1.2.1` 与 `0007`/`0008` 补丁已打通电源键、开合盖及长睡 `DarkWake` 复睡后的稳态亮屏恢复。 |
+| 🟩 **90% 已可用** | **显示与输入**：Arc 140T 驱动 3072 × 1920 @ 120 Hz 内屏并支持 `B1` 跨重启亮度记忆、`C1` 120 Hz 硬件光标（`1373 us` 零超时启用）与 `XeMTL` 描述符快照加速（写入降 `77%–81%`）；Goodix `GXTP5100`（GPIO 中断、防跳点与 `I2C0` LPSS D3 PM 唤醒）、内建键盘、亮度键与电池正常。<br>**联网与声音**：I219-V v4 千兆有线（归位内建 `en0`）、BE200 Wi-Fi 7（`en2` 关联与 D3hot 重连）及蓝牙 `v2.5.3`、`ALC257`（`SimpleHDA + AppleALC`）、`UTBMap`（XHCI 11 + TXHC 2）。<br>**引导与睡眠**：外置 U 盘 OpenCore 1.0.8 默认 `3s` 引导并保留原厂 Win11，开机默认常驻 `mode=3` S0ix 挂起，`ECWK + ThinkBookECWake v1.2.2`（兼顾 BE200 `PCIe ASPM L1` 自动恢复）与 `0007`/`0008`/`0009` 补丁已打通电源键、开合盖及长睡 `DarkWake` 复睡后的稳态亮屏恢复，并将桌面空载 `SoC Package` 功耗压降至 `4.14 W`。 |
 | 🟥 **7% 已知不足** | **极限模糊负荷**：Tahoe 前台焦点触发 45-Pass `Liquid Glass` 实时模糊链时，GPU 重采样自身仍使极端合成场景停在 ~`60 帧/秒`（`XeMTL` 加速与 `C1` 硬件光标已将指针独立解耦并将 Dock 滑动由 `48.65` 提至 `60.43 帧/秒`，切走焦点可恢复 `80–90+ 帧/秒`）。<br>**待机耗电**：早期带 USB Hub 等外设过夜约 `1.22%/h`，仍有剩余 `11` 项 PMC 阻塞域待压降。 |
 | 🟨 **3% 待验证** | **外设实验**：ELAN 用户态指纹解锁（`RidgeKey 1.1.1`）、BayHub SD 读卡器冷启动读卡。<br>**纯电池长睡复测**：修复唤醒并拔除外设后的纯电池整晚续航复测。 |
 
@@ -77,7 +77,7 @@
 | 硬件 | 已验证的表现 |
 | :--- | :--- |
 | **Arc 140T 核显** | `XeGfx 0.0.44` 与 `XeMTL` 驱动 120 Hz（HBR3 ×4 无压缩）合成；`XeGfxDisplay 0.5-m3d` 实现 `B1` 跨重启亮度记忆；已修复启动期 `idr_preload` 关抢占 Panic。 |
-| **S0ix 睡眠与唤醒** | 开机默认常驻 `mode=3` S0ix 挂起，`C10: 99%`、`91%–93%` `SLP_S0`；`ECWK` + `ThinkBookECWake v1.2.1` 与 `0007`/`0008` 补丁已打通电源键、开合盖及 `DarkWake` 复睡后的稳态亮屏恢复（零 D3 MMIO 报错）。 |
+| **S0ix 睡眠与唤醒** | 开机默认常驻 `mode=3` S0ix 挂起，`C10: 99%`、`91%–93%` `SLP_S0`；`ECWK` + `ThinkBookECWake v1.2.2`（含开机/睡醒自动恢复 BE200 `ASPM L1`，消除桌面态 `SPA` 阻塞）与 `0007`/`0008`/`0009`（`xegfx.irqoff_check=0`）补丁兼顾稳态亮屏恢复与低空载功耗（桌面 `SoC Package` `5.4 W -> 4.14 W`）。 |
 | **I219-V 有线网卡** | `I219V24-K1Fix v4` 协商千兆链路并归位内建 `en0`（`IOBuiltin=Yes`），睡中协同门控 `GBE` 与 `PSF4`。 |
 | **BE200 无线与蓝牙** | `AirportItlwm-25A354-OUI`（`en2`）+ `-s0ixwifipm` 睡后自动重连；蓝牙 `v2.5.3 + BlueToolFixup v2.7.5` 根治 `bluetoothd` 32s 崩溃且零睡眠阻塞。 |
 | **Goodix 触控板** | `GXTP5100` 使用原生 GPIO 中断并修正单帧跳点，`I2C0` 启用 PCI D3 PM 消除 LPSS 睡眠阻塞且唤醒正常。 |

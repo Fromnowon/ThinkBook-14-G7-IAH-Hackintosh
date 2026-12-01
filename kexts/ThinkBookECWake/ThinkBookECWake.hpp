@@ -6,14 +6,17 @@
 class IOACPIPlatformDevice;
 class IOMemoryDescriptor;
 class IOMemoryMap;
+class IOPCIDevice;
 class IOTimerEventSource;
 class IOWorkLoop;
 
-// ThinkBook 14 G7+ IAH（Arrow Lake-H / BIOS R6CN24WW）S0ix EC 唤醒协同驱动 v1.2.1：
-// 绑定独立 DarkWake 载体设备 ECWK（TBEC0001, GPE 0x6E），在睡前智能等待并排空
-// CSST=1 后约 2.0 s 到达的 _Q47 过渡查询，醒后通过 25 ms EC 等待与 GPE 0x6E 有界轮询
-// 捕获长睡后到达的 0x33/0x34（电源键按下/释放）与 0x15（开盖）查询并结合只读 ECMM 复核，
-// 仅在真实人工唤醒时通过 requestUserActive() 点亮桌面，后台查询与 RTC 维护唤醒维持静默 DarkWake。
+// ThinkBook 14 G7+ IAH（Arrow Lake-H / BIOS R6CN24WW）S0ix EC 唤醒与电源协同驱动 v1.2.2：
+// 1. 绑定独立 DarkWake 载体设备 ECWK（TBEC0001, GPE 0x6E），在睡前智能等待并排空
+//    CSST=1 后约 2.0 s 到达的 _Q47 过渡查询，醒后通过 25 ms EC 等待与 GPE 0x6E 有界轮询
+//    捕获长睡后到达的 0x33/0x34（电源键按下/释放）与 0x15（开盖）查询并结合只读 ECMM 复核，
+//    仅在真实人工唤醒时通过 requestUserActive() 点亮桌面，后台查询与 RTC 维护唤醒维持静默 DarkWake。
+// 2. 在开机 +45 s 及每次睡醒 +10 s 为 Intel BE200（8086:272B）恢复被 AirportItlwm 清零的
+//    PCIe ASPM L1（可通过 -nobe200aspm 关闭），降低桌面态 SoC Uncore 静态功耗约 0.4 W。
 class ThinkBookECWake : public IOService {
     OSDeclareDefaultStructors(ThinkBookECWake)
 
@@ -65,12 +68,19 @@ private:
     static constexpr uint32_t kWakePollMaxMsNoQuery = 120U;
     static constexpr uint32_t kWakePollTailMsAfterNonUser = 20U;
 
+    // Intel BE200 Wi-Fi 7 (8086:272B) PCIe ASPM L1 延迟恢复参数
+    static constexpr uint32_t kBe200VendorDevice = 0x272B8086U;
+    static constexpr uint32_t kAspmBootDelayMs = 45000U;
+    static constexpr uint32_t kAspmWakeDelayMs = 10000U;
+
     static void timerFired(OSObject *owner, IOTimerEventSource *sender);
+    static void aspmTimerFired(OSObject *owner, IOTimerEventSource *sender);
     static uint8_t ioRead8(uint16_t port);
     static void ioWrite8(uint16_t port, uint8_t val);
 
     uint8_t readEcmm8(uint32_t offset) const;
     void findLidDevice();
+    void applyBe200AspmL1();
 
     void drainEcQueries(uint32_t ibfWaitUsec,
                         uint8_t *outBuf,
@@ -95,6 +105,13 @@ private:
 
     IOWorkLoop *fWorkLoop{nullptr};
     IOTimerEventSource *fTimer{nullptr};
+    IOTimerEventSource *fAspmTimer{nullptr};
+
+    bool fBe200AspmEnabled{true};
+    bool fBe200AspmApplied{false};
+    uint32_t fBe200AspmApplyCount{0};
+    uint16_t fBe200LnkCtlBefore{0};
+    uint16_t fBe200LnkCtlAfter{0};
 
     bool fArmed{false};
     bool fNeedLidNotify{false};
