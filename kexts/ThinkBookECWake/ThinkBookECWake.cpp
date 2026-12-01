@@ -96,7 +96,7 @@ bool ThinkBookECWake::start(IOService *provider) {
     setProperty("IOPlatformQuiesceAction", static_cast<unsigned long long>(kQuiesceActionPriority), 32);
     setProperty("IOPlatformWakeAction", static_cast<unsigned long long>(kWakeActionPriority), 32);
     setProperty("IOPlatformActiveAction", static_cast<unsigned long long>(kActiveActionPriority), 32);
-    setProperty("Version", "1.2.0");
+    setProperty("Version", "1.2.1");
     setProperty("EcmmMapped", fEcmmPtr != nullptr);
     setProperty("LidFound", fLidDev != nullptr);
 
@@ -106,7 +106,7 @@ bool ThinkBookECWake::start(IOService *provider) {
     publishTelemetry();
     registerService();
 
-    IOLog("ThinkBookECWake: v1.2.0 started (wakeCap=0x%x ecmm=%d lid=%d)\n",
+    IOLog("ThinkBookECWake: v1.2.1 started (wakeCap=0x%x ecmm=%d lid=%d)\n",
           static_cast<unsigned int>(fWakeCapRet),
           fEcmmPtr != nullptr ? 1 : 0,
           fLidDev != nullptr ? 1 : 0);
@@ -367,11 +367,12 @@ void ThinkBookECWake::evaluateWakeSignals(bool *outHasUserWake) {
         fWakeEcmmB8 = readEcmm8(kEcmmLidOffset);
     }
 
-    bool saw33 = false;
+    // 实机深睡后按电源键时 Compal EC 可能上报 0x33（按下）或 0x34（释放/深睡唤醒）
+    bool sawPwrBtn = false;
     bool saw15 = false;
     for (uint32_t i = 0; i < fWakeCount; ++i) {
-        if (fWakeQueries[i] == 0x33U) {
-            saw33 = true;
+        if (fWakeQueries[i] == 0x33U || fWakeQueries[i] == 0x34U) {
+            sawPwrBtn = true;
         } else if (fWakeQueries[i] == 0x15U) {
             saw15 = true;
         }
@@ -385,7 +386,7 @@ void ThinkBookECWake::evaluateWakeSignals(bool *outHasUserWake) {
 
     bool promoted = false;
     const char *reason = "(none)";
-    if (saw33 || (newWak & kWakPwrBtn) != 0) {
+    if (sawPwrBtn || (newWak & kWakPwrBtn) != 0) {
         promoted = true;
         reason = "PowerButton";
     } else if (fNeedLidNotify && lidOpen) {

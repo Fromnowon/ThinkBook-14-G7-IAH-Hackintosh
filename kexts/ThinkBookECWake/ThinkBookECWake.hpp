@@ -9,11 +9,11 @@ class IOMemoryMap;
 class IOTimerEventSource;
 class IOWorkLoop;
 
-// ThinkBook 14 G7+ IAH（Arrow Lake-H / BIOS R6CN24WW）S0ix EC 唤醒协同驱动 v1.2.0：
+// ThinkBook 14 G7+ IAH（Arrow Lake-H / BIOS R6CN24WW）S0ix EC 唤醒协同驱动 v1.2.1：
 // 绑定独立 DarkWake 载体设备 ECWK（TBEC0001, GPE 0x6E），在睡前智能等待并排空
 // CSST=1 后约 2.0 s 到达的 _Q47 过渡查询，醒后通过 25 ms EC 等待与 GPE 0x6E 有界轮询
-// 捕获长睡后延迟到达的 0x33/0x15 查询并结合只读 ECMM 复核，仅在真实人工唤醒时通过
-// requestUserActive() 点亮桌面，后台查询与 RTC 维护唤醒维持静默 DarkWake。
+// 捕获长睡后到达的 0x33/0x34（电源键按下/释放）与 0x15（开盖）查询并结合只读 ECMM 复核，
+// 仅在真实人工唤醒时通过 requestUserActive() 点亮桌面，后台查询与 RTC 维护唤醒维持静默 DarkWake。
 class ThinkBookECWake : public IOService {
     OSDeclareDefaultStructors(ThinkBookECWake)
 
