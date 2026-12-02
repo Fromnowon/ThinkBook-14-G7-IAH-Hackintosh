@@ -1,0 +1,60 @@
+diff --git a/nvmtl_vk.c b/nvmtl_vk.c
+--- a/nvmtl_vk.c
++++ b/nvmtl_vk.c
+@@ -772,6 +772,56 @@
+             }
+         }
+     }
++    if (!getenv("XEMTL_NO_XDG_RUNTIME_DIR")) {
++        const char *cur_xdg = getenv("XDG_RUNTIME_DIR");
++        int xdg_ok = 0;
++        char probe[PATH_MAX];
++        if (cur_xdg && *cur_xdg) {
++            if (snprintf(probe, sizeof probe, "%s/.xemtl-xdg-%d", cur_xdg, getpid()) < (int)sizeof probe) {
++                int fd = open(probe, O_RDWR | O_CREAT | O_EXCL, 0600);
++                if (fd >= 0) { close(fd); unlink(probe); xdg_ok = 1; }
++            }
++        } else {
++            /* Keep default Mesa /tmp/xdg-runtime-mesa-<uid> behavior untouched when /tmp is writable. */
++            char mdir[PATH_MAX];
++            if (snprintf(mdir, sizeof mdir, "/tmp/xdg-runtime-mesa-%ld", (long)geteuid()) < (int)sizeof mdir) {
++                struct stat st;
++                int dir_ok = (stat(mdir, &st) == 0 && S_ISDIR(st.st_mode)) || (mkdir(mdir, 0700) == 0);
++                if (dir_ok && snprintf(probe, sizeof probe, "%s/.xemtl-xdg-%d", mdir, getpid()) < (int)sizeof probe) {
++                    int fd = open(probe, O_RDWR | O_CREAT | O_EXCL, 0600);
++                    if (fd >= 0) { close(fd); unlink(probe); xdg_ok = 1; }
++                }
++            }
++        }
++        if (!xdg_ok) {
++            char utd[PATH_MAX], cand[4][PATH_MAX];
++            int ncand = 0;
++            const size_t tn = confstr(_CS_DARWIN_USER_TEMP_DIR, utd, sizeof utd);
++            if (tn > 0 && tn <= sizeof utd) {
++                if (snprintf(cand[ncand], sizeof cand[ncand], "%sTemporaryItems", utd) < (int)sizeof cand[ncand]) ncand++;
++                if (snprintf(cand[ncand], sizeof cand[ncand], "%s", utd) < (int)sizeof cand[ncand]) ncand++;
++            }
++            const char *tmpd = getenv("TMPDIR");
++            if (tmpd && *tmpd) {
++                if (snprintf(cand[ncand], sizeof cand[ncand], "%s/TemporaryItems", tmpd) < (int)sizeof cand[ncand]) ncand++;
++                if (snprintf(cand[ncand], sizeof cand[ncand], "%s", tmpd) < (int)sizeof cand[ncand]) ncand++;
++            }
++            for (int ci = 0; ci < ncand; ci++) {
++                size_t clen = strlen(cand[ci]);
++                while (clen > 1 && cand[ci][clen - 1] == '/') cand[ci][--clen] = '\0';
++                mkdir(cand[ci], 0700);
++                if (snprintf(probe, sizeof probe, "%s/.xemtl-xdg-%d", cand[ci], getpid()) < (int)sizeof probe) {
++                    int fd = open(probe, O_RDWR | O_CREAT | O_EXCL, 0600);
++                    if (fd >= 0) {
++                        close(fd); unlink(probe);
++                        setenv("XDG_RUNTIME_DIR", cand[ci], 1);
++                        nvlog("vk: %s sandbox XDG_RUNTIME_DIR -> %s", getprogname() ?: "?", cand[ci]);
++                        break;
++                    }
++                }
++            }
++        }
++    }
+     // <wtl> §37.14 phase 2: compressed scanout needs images with no fast-cleared blocks -- MTL_RC_CCS has no clear colour
+     // and the display cannot decode them (ANV fast-clears to the default value in GENERAL; on this GPU, CCS_E and not FCV,
+     // nofc leaves none).  So WindowServer starts with fast clears off when the switch is there at its start:

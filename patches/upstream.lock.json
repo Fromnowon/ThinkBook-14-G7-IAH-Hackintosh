@@ -146,6 +146,10 @@
         {
           "file": "patches/graphics/0015-xemtl-stagemgr-deadlock-and-cmdbuf-reuse.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0016-xemtl-sandbox-xdg-runtime-dir.patch",
+          "status": "production"
         }
       ]
     }
