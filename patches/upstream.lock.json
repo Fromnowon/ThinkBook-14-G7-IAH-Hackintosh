@@ -126,6 +126,22 @@
         {
           "file": "patches/graphics/0010-xemtl-daily-perf-rootfix.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0011-xemtl-stagemgr-lockfree-and-arena.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0012-xegfx-sandbox-xgdr-open-close.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0013-xegfxaccel-sandbox-xgdr-open-close.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0014-libdrm-sandbox-xgdr-virtual-fd.patch",
+          "status": "production"
         }
       ]
     }

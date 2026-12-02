@@ -1,0 +1,127 @@
+diff -ruN --exclude=*.o --exclude=*.d --exclude=.DS_Store a/accel/nvrm-accel.cpp b/accel/nvrm-accel.cpp
+--- a/accel/nvrm-accel.cpp	2026-12-01 18:18:54
++++ b/accel/nvrm-accel.cpp	2026-12-02 12:45:24
+@@ -378,11 +378,122 @@
+ // are taken, so no other process can hold a flip.
+ class IOAccelXeGfxDRMClient : public IOUserClient {
+     OSDeclareDefaultStructors(IOAccelXeGfxDRMClient)
++    IOLock *fDrmLock = nullptr;
++    IOService *fRes = nullptr;
++    int fDrmMinors[32];
++    int fDrmOwnerPid = 0;
++    bool ensureDrmInit() {
++        if (!fDrmLock) {
++            fDrmLock = IOLockAlloc();
++            if (!fDrmLock) return false;
++            for (int i = 0; i < 32; i++) fDrmMinors[i] = -1;
++            fDrmOwnerPid = 0;
++            fRes = nullptr;
++        }
++        return true;
++    }
++    void dropRemoteDrmMinors() {
++        if (!fDrmLock) return;
++        int toClose[32];
++        int n = 0;
++        int owner = 0;
++        IOService *res = nullptr;
++        IOLockLock(fDrmLock);
++        owner = fDrmOwnerPid;
++        res = fRes;
++        if (res) res->retain();
++        for (int i = 0; i < 32; i++) {
++            if (fDrmMinors[i] >= 0) {
++                toClose[n++] = fDrmMinors[i];
++                fDrmMinors[i] = -1;
++            }
++        }
++        IOLockUnlock(fDrmLock);
++        if (!n || !res) {
++            if (res) res->release();
++            return;
++        }
++        const OSSymbol *fn = OSSymbol::withCStringNoCopy("xgDrmClose");
++        for (int i = 0; i < n; i++) {
++            int err = 0;
++            res->callPlatformFunction(fn, false, (void *)(uintptr_t)toClose[i], (void *)(uintptr_t)owner, &err, nullptr);
++        }
++        if (fn) fn->release();
++        res->release();
++    }
+ public:
+-    IOReturn clientClose() APPLE_KEXT_OVERRIDE { nvXePoDropClient(this); nvXeCcsDropClient(this); terminate(); return kIOReturnSuccess; }
++    bool initWithTask(task_t owningTask, void *securityToken, UInt32 type) APPLE_KEXT_OVERRIDE {
++        if (!IOUserClient::initWithTask(owningTask, securityToken, type)) return false;
++        return ensureDrmInit();
++    }
++    bool start(IOService *provider) APPLE_KEXT_OVERRIDE {
++        if (!IOUserClient::start(provider)) return false;
++        return ensureDrmInit();
++    }
++    void free() APPLE_KEXT_OVERRIDE {
++        dropRemoteDrmMinors();
++        if (fRes) { fRes->release(); fRes = nullptr; }
++        if (fDrmLock) { IOLockFree(fDrmLock); fDrmLock = nullptr; }
++        IOUserClient::free();
++    }
++    IOReturn clientClose() APPLE_KEXT_OVERRIDE { dropRemoteDrmMinors(); nvXePoDropClient(this); nvXeCcsDropClient(this); terminate(); return kIOReturnSuccess; }
+     IOReturn externalMethod(uint32_t sel, IOExternalMethodArguments *a, IOExternalMethodDispatch *,
+                             OSObject *, void *) APPLE_KEXT_OVERRIDE {
+         static IOService *res;
++        if (sel == 20) {
++            // App-sandbox renderD open: allocates a per-open DRM instance minor without /dev/dri access.
++            if (a->scalarInputCount != 0 || a->scalarOutputCount != 2) return kIOReturnBadArgument;
++            if (!fDrmLock) return kIOReturnNotReady;
++            if (!res) { OSDictionary *m = IOService::serviceMatching("XeGfxResident"); if (m) res = waitForMatchingService(m, 1000ULL * 1000 * 1000); }
++            if (!res) return kIOReturnNotAttached;
++            int minor = -1, err = EIO;
++            const OSSymbol *fn = OSSymbol::withCStringNoCopy("xgDrmOpen");
++            IOReturn r = res->callPlatformFunction(fn, false, &minor, &err, nullptr, nullptr);
++            if (fn) fn->release();
++            if (r == kIOReturnSuccess && err == 0 && minor >= 0) {
++                int slot = -1;
++                IOLockLock(fDrmLock);
++                if (!fRes) { fRes = res; fRes->retain(); }
++                if (fDrmOwnerPid == 0) fDrmOwnerPid = proc_selfpid();
++                for (int i = 0; i < 32; i++) {
++                    if (fDrmMinors[i] < 0) { fDrmMinors[i] = minor; slot = i; break; }
++                }
++                IOLockUnlock(fDrmLock);
++                if (slot < 0) {
++                    int cerr = 0;
++                    const OSSymbol *cfn = OSSymbol::withCStringNoCopy("xgDrmClose");
++                    res->callPlatformFunction(cfn, false, (void *)(uintptr_t)minor, (void *)(uintptr_t)proc_selfpid(), &cerr, nullptr);
++                    if (cfn) cfn->release();
++                    err = EMFILE;
++                    minor = -1;
++                }
++            }
++            a->scalarOutput[0] = (uint64_t)err;
++            a->scalarOutput[1] = (minor >= 0) ? (uint64_t)minor : ~0ULL;
++            return r;
++        }
++        if (sel == 21) {
++            if (a->scalarInputCount != 1 || a->scalarOutputCount != 1) return kIOReturnBadArgument;
++            if (!fDrmLock) return kIOReturnNotReady;
++            if (!res) { OSDictionary *m = IOService::serviceMatching("XeGfxResident"); if (m) res = waitForMatchingService(m, 1000ULL * 1000 * 1000); }
++            if (!res) return kIOReturnNotAttached;
++            int minor = (int)a->scalarInput[0];
++            bool owned = false;
++            int owner = proc_selfpid();
++            IOLockLock(fDrmLock);
++            for (int i = 0; i < 32; i++) {
++                if (fDrmMinors[i] == minor) { fDrmMinors[i] = -1; owned = true; break; }
++            }
++            if (fDrmOwnerPid > 0) owner = fDrmOwnerPid;
++            IOLockUnlock(fDrmLock);
++            if (!owned) { a->scalarOutput[0] = (uint64_t)EBADF; return kIOReturnSuccess; }
++            int err = EIO;
++            const OSSymbol *fn = OSSymbol::withCStringNoCopy("xgDrmClose");
++            IOReturn r = res->callPlatformFunction(fn, false, (void *)(uintptr_t)minor, (void *)(uintptr_t)owner, &err, nullptr);
++            if (fn) fn->release();
++            a->scalarOutput[0] = (uint64_t)err;
++            return r;
++        }
+         if (sel == 1) {
+             if (a->scalarInputCount != 2) return kIOReturnBadArgument;
+             if (!nvSurfGpuEnabled()) return kIOReturnUnsupported;

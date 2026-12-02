@@ -1,0 +1,142 @@
+diff -ruN --exclude=out --exclude=*.o --exclude=*.d --exclude=*.kext --exclude=.DS_Store a/shim/include/xg_fd.h b/shim/include/xg_fd.h
+--- a/shim/include/xg_fd.h	2026-12-01 13:26:09
++++ b/shim/include/xg_fd.h	2026-12-02 11:15:15
+@@ -26,6 +26,7 @@
+ #define XG_FD_BASE		0x40000000
+ 
+ /* FreeBSD side, called from the XNU cdevsw and the devfs clone function */
++int	xg_fd_find_render_slot(void);
+ int	xg_fd_inst_alloc(int slot);
+ /* "free F lookup L opening O open P max M; lock held by T at FUNC for N ms" for debug.xegfx_fd */
+ void	xg_fd_diag(char *buf, unsigned long len);
+@@ -44,6 +45,8 @@
+  * nodes (WindowServer); the XeGfxAccel user client calls it. Returns an XNU errno.
+  */
+ int	xg_fd_remote_ioctl(int minor, unsigned long cmd, unsigned long long uarg);
++int	xg_fd_remote_open(int *minor_out);
++int	xg_fd_remote_close(int minor, int owner_pid);
+ 
+ /* XNU side, called from xg_fd.c */
+ int	xg_fd_xnu_node_create(int slot, unsigned int uid, unsigned int gid, int mode, const char *name,
+diff -ruN --exclude=out --exclude=*.o --exclude=*.d --exclude=*.kext --exclude=.DS_Store a/shim/src/fbsd/xg_fd.c b/shim/src/fbsd/xg_fd.c
+--- a/shim/src/fbsd/xg_fd.c	2026-12-01 13:26:09
++++ b/shim/src/fbsd/xg_fd.c	2026-12-02 11:24:29
+@@ -490,6 +490,7 @@
+ 	LIST_ENTRY(xg_fd_cdev) xc_all;
+ };
+ static struct xg_fd_cdev *xg_fd_slots[XG_FD_NCDEV];
++static int xg_fd_render_slot = -1;
+ static LIST_HEAD(, xg_fd_cdev) xg_fd_names = LIST_HEAD_INITIALIZER(xg_fd_names);
+ 
+ static void
+@@ -704,6 +705,11 @@
+ 	dev->si_flags |= SI_CHILD;
+ 	LIST_INSERT_HEAD(&pdev->si_children, dev, si_siblings);
+ 	dev_unlock();
++	if (strncmp(dev->si_name, "dri/renderD", 11) == 0) {
++		xg_fd_lock();
++		xg_fd_render_slot = xc->xc_slot;
++		xg_fd_unlock();
++	}
+ 	*cdev = dev;
+ 	return (0);
+ }
+@@ -913,6 +919,32 @@
+ 		xi->xi_cdev = NULL;
+ 		xg_fd_inst_recycled++;
+ 	}
++}
++
++int
++xg_fd_find_render_slot(void)
++{
++	int slot, found = -1;
++
++	xg_fd_lock();
++	if (xg_fd_render_slot >= 0 && xg_fd_render_slot < XG_FD_NCDEV) {
++		struct xg_fd_cdev *xc = xg_fd_slots[xg_fd_render_slot];
++		if (xc != NULL && !xc->xc_gone)
++			found = xg_fd_render_slot;
++	}
++	if (found < 0) {
++		for (slot = 0; slot < XG_FD_NCDEV; slot++) {
++			struct xg_fd_cdev *xc = xg_fd_slots[slot];
++			if (xc != NULL && !xc->xc_gone &&
++			    (strncmp(xc->xc_cdev.si_name, "dri/renderD", 11) == 0 ||
++			     strncmp(xc->xc_cdev.si_name, "drm/128", 7) == 0)) {
++				found = slot;
++				break;
++			}
++		}
++	}
++	xg_fd_unlock();
++	return (found);
+ }
+ 
+ int
+diff -ruN --exclude=out --exclude=*.o --exclude=*.d --exclude=*.kext --exclude=.DS_Store a/shim/src/xnu/xg_fd.cpp b/shim/src/xnu/xg_fd.cpp
+--- a/shim/src/xnu/xg_fd.cpp	2026-12-01 18:57:34
++++ b/shim/src/xnu/xg_fd.cpp	2026-12-02 11:15:15
+@@ -299,6 +299,44 @@
+ /* §32.10: the whole execbuffer (nr 0x69) as this entry sees it -- drm dispatch included (i915_gem_execbuffer.c) */
+ extern "C" void xg_eb_outer(unsigned long long ns);
+ 
++/* Open a renderD clone instance on behalf of a sandboxed process via IOKit 'XGDR' without devfs access. */
++extern "C" int
++xg_fd_remote_open(int *minor_out)
++{
++	int slot = xg_fd_find_render_slot();
++	int inst, error;
++
++	if (slot < 0)
++		return (ENOENT);
++	inst = xg_fd_inst_alloc(slot);
++	if (inst < 0)
++		return (ENFILE);
++	error = xg_fd_errno(xg_fd_dev_open(inst, FREAD | FWRITE));
++	if (error != 0)
++		return (error);	/* xg_fd_dev_open already released inst on failure */
++	if (minor_out != NULL)
++		*minor_out = XG_FD_INST_MINOR(inst, slot);
++	return (0);
++}
++
++/* Close an instance opened by xg_fd_remote_open (from explicit close or IOUserClient::clientClose). */
++extern "C" int
++xg_fd_remote_close(int minor, int owner_pid)
++{
++	int inst = xg_fd_inst_of(xg_fd_makedev(0, minor));
++
++	if (inst < 0)
++		return (EBADF);
++	if (owner_pid > 0 && xg_fd_inst_owner(inst) != owner_pid)
++		return (EBADF);
++	IOLockLock(xg_fd_sel_lock);
++	if (xg_fd_sels[inst].recorded)
++		selthreadclear((struct selinfo *)xg_fd_sels[inst].si);
++	bzero(&xg_fd_sels[inst], sizeof(xg_fd_sels[inst]));
++	IOLockUnlock(xg_fd_sel_lock);
++	return (xg_fd_errno(xg_fd_dev_close(inst)));	/* xg_fd_dev_close releases inst and cdev ref */
++}
++
+ /* what d_ioctl would get, with the copies ioctl(2) makes around it; only the opener may use an instance */
+ extern "C" int
+ xg_fd_remote_ioctl(int minor, unsigned long cmd, unsigned long long uarg)
+diff -ruN --exclude=out --exclude=*.o --exclude=*.d --exclude=*.kext --exclude=.DS_Store a/shim/src/xnu/xg_kext.cpp b/shim/src/xnu/xg_kext.cpp
+--- a/shim/src/xnu/xg_kext.cpp	2026-12-02 01:12:00
++++ b/shim/src/xnu/xg_kext.cpp	2026-12-02 11:15:15
+@@ -690,6 +690,14 @@
+ 		*(int *)p4 = xg_fd_remote_ioctl((int)(uintptr_t)p1, (unsigned long)p2, (unsigned long long)(uintptr_t)p3);
+ 		return kIOReturnSuccess;
+ 	}
++	if (name && name->isEqualTo("xgDrmOpen") && p1 && p2) {
++		*(int *)p2 = xg_fd_remote_open((int *)p1);
++		return kIOReturnSuccess;
++	}
++	if (name && name->isEqualTo("xgDrmClose") && p3) {
++		*(int *)p3 = xg_fd_remote_close((int)(uintptr_t)p1, (int)(uintptr_t)p2);
++		return kIOReturnSuccess;
++	}
+ 	/* "xgFlipInit" (surface bytes, slots wanted, u64 *ggtt out, unsigned *count out) / "xgFlipMap" (slot,
+ 	 * phys page array, npages, surface bytes) / "xgFlipUnmap" (slot, surface bytes): zero-copy scanout.  The
+ 	 * accelerator writes PLANE_SURF itself; this side owns the GGTT slots and the PTEs. */
