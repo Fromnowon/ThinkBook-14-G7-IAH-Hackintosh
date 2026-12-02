@@ -142,6 +142,10 @@
         {
           "file": "patches/graphics/0014-libdrm-sandbox-xgdr-virtual-fd.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0015-xemtl-stagemgr-deadlock-and-cmdbuf-reuse.patch",
+          "status": "production"
         }
       ]
     }
