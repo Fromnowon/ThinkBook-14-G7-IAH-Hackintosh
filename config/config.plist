@@ -865,6 +865,42 @@
 			</dict>
 			<dict>
 				<key>Arch</key>
+				<string>Any</string>
+				<key>BundlePath</key>
+				<string>CPUFriend.kext</string>
+				<key>Comment</key>
+				<string>CPUFriend 1.3.0 - X86PlatformPlugin HWP EPP/LPM tuning</string>
+				<key>Enabled</key>
+				<true/>
+				<key>ExecutablePath</key>
+				<string>Contents/MacOS/CPUFriend</string>
+				<key>MaxKernel</key>
+				<string></string>
+				<key>MinKernel</key>
+				<string></string>
+				<key>PlistPath</key>
+				<string>Contents/Info.plist</string>
+			</dict>
+			<dict>
+				<key>Arch</key>
+				<string>Any</string>
+				<key>BundlePath</key>
+				<string>CPUFriendDataProvider.kext</string>
+				<key>Comment</key>
+				<string>ThinkBook 14 G7+ IAH tuned MacBookPro16,2 FrequencyVectors (EPP 0xA4, PB 10, LPM 2.8GHz)</string>
+				<key>Enabled</key>
+				<true/>
+				<key>ExecutablePath</key>
+				<string></string>
+				<key>MaxKernel</key>
+				<string></string>
+				<key>MinKernel</key>
+				<string></string>
+				<key>PlistPath</key>
+				<string>Contents/Info.plist</string>
+			</dict>
+			<dict>
+				<key>Arch</key>
 				<string>x86_64</string>
 				<key>BundlePath</key>
 				<string>AppleALC.kext</string>
@@ -1793,7 +1829,7 @@
 				AAAAAAAAAAAAAAAAAAA=
 				</data>
 				<key>boot-args</key>
-				<string>-v keepsyms=1 debug=0x100 revpatch=sbvmm,cpuname revcpu=1 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 -ibtcompatbeta xegfx.nvram_trace=0 xegfx.irqoff_check=0 -xedisp=1 -s0ixd3 -s0ixnogpureset -s0ixdbg -s0ixwifipm</string>
+				<string>-v keepsyms=1 debug=0x100 revpatch=sbvmm,cpuname revcpu=1 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 -ibtcompatbeta xegfx.nvram_trace=0 xegfx.irqoff_check=0 -xedisp=1 -s0ixd3 -s0ixnogpureset -s0ixdbg -s0ixwifipm xegfx.dyn_psr=1 -cpufbeta</string>
 				<key>csr-active-config</key>
 				<data>
 				QwoAAA==

@@ -1,0 +1,192 @@
+diff -ruN --exclude=out --exclude=*.o --exclude=*.d --exclude=*.kext --exclude=.DS_Store a/shim/include/xg_i915.h b/shim/include/xg_i915.h
+--- a/shim/include/xg_i915.h	2026-12-02 01:12:00
++++ b/shim/include/xg_i915.h	2026-12-02 17:26:30
+@@ -94,6 +94,15 @@
+ int xg_i915_pm_suspend(struct xg_i915_pm_trace *tr);
+ int xg_i915_pm_resume(struct xg_i915_pm_trace *tr);
+ 
++/* Dynamic PSR1 + on-demand vblank power saving (gated by xegfx.dyn_psr=1) */
++void xg_dyn_psr_kick(void);
++int xg_dyn_psr_get(void);
++int xg_dyn_psr_set(int enable);
++void xg_dyn_psr_suspend_prep(void);
++void xg_dyn_psr_resume_post(void);
++int xg_dyn_psr_diag_text(char *out, int max);
++
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff -ruN --exclude=out --exclude=*.o --exclude=*.d --exclude=*.kext --exclude=.DS_Store a/shim/src/i915/xg_i915_pm.c b/shim/src/i915/xg_i915_pm.c
+--- a/shim/src/i915/xg_i915_pm.c	2026-12-02 01:12:00
++++ b/shim/src/i915/xg_i915_pm.c	2026-12-02 17:26:30
+@@ -14,6 +14,8 @@
+ #include "gt/intel_gt_regs.h"
+ #include "display/intel_dmc_regs.h"
+ #include "display/intel_display_power.h"
++#include "display/intel_display_types.h"
++#include "display/intel_dp.h"
+ #include "i915_reg.h"
+ 
+ #include "xg_i915.h"
+@@ -61,6 +63,7 @@
+ 	linux_set_current(curthread);
+ 	xg_dma_acpi_set_target_state(0);
+ 	tr->dstate_pre = pci_get_powerstate(pdev->dev.bsddev);
++	xg_dyn_psr_suspend_prep();
+ 
+ 	if (pm->prepare != NULL) {
+ 		t0 = (uint64_t)ktime_get_ns();
+@@ -181,8 +184,10 @@
+ 		tr->comp_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
+ 	}
+ 
+-	if (tr->res_rc == 0)
++	if (tr->res_rc == 0) {
++		xg_dyn_psr_resume_post();
+ 		xg_kms_cursor_reapply();
++	}
+ 
+ 	for_each_gt(gt, i915, i)
+ 		if (intel_gt_is_wedged(gt))
+@@ -219,13 +224,63 @@
+ 	rpm_wake = atomic_read(&i915->runtime_pm.wakeref_count);
+ 	mc6_raw = intel_uncore_read(u, MTL_MEDIA_MC6);
+ 	dc_en = intel_uncore_read(u, DC_STATE_EN);
+-	dc5 = intel_uncore_read(u, TGL_DMC_DEBUG_DC5_COUNT);
+-	dc6 = intel_uncore_read(u, TGL_DMC_DEBUG_DC6_COUNT);
++	if (DISPLAY_VER(&i915->display) >= 14) {
++		dc5 = intel_uncore_read(u, DG1_DMC_DEBUG_DC5_COUNT);
++		dc6 = intel_uncore_read(u, DG1_DMC_DEBUG3);
++	} else {
++		dc5 = intel_uncore_read(u, TGL_DMC_DEBUG_DC5_COUNT);
++		dc6 = intel_uncore_read(u, TGL_DMC_DEBUG_DC6_COUNT);
++	}
+ 	dc_state = i915->display.power.domains.dc_state;
+ 
+-	return (snprintf(out, max,
++	int off = snprintf(out, max,
+ 	    "rc6_en=%d rc6_us=%llu gt_wake=%d mc6_raw=%u "
+-	    "rpm_wake=0x%x dc_en=0x%x dc_st=0x%x dc5=%u dc6=%u p_psr=%d",
++	    "rpm_wake=0x%x dc_en=0x%x dc_st=0x%x dc5=%u dc6=%u p_psr=%d p_fbc=%d dc_off=%d",
+ 	    rc6_en, (unsigned long long)rc6_us, gt_wake, mc6_raw,
+-	    rpm_wake, dc_en, dc_state, dc5, dc6, i915->display.params.enable_psr));
++	    rpm_wake, dc_en, dc_state, dc5, dc6,
++	    i915->display.params.enable_psr,
++	    i915->display.params.enable_fbc,
++	    i915->display.power.domains.domain_use_count[POWER_DOMAIN_DC_OFF]);
++
++	/* Read-only eDP PSR/PR DPCD capability snapshot */
++	{
++		struct intel_encoder *enc;
++		for_each_intel_encoder(i915->display.drm, enc) {
++			if (enc->type == INTEL_OUTPUT_EDP) {
++				struct intel_dp *dp = enc_to_intel_dp(enc);
++				if (off > 0 && off < max) {
++					off += snprintf(out + off, max - off,
++					    " edp_psr_dpcd=%02x,%02x,%02x,%02x pr=%02x sink=%d/%d/%d src=%d/%d en=%d/%d",
++					    dp->psr_dpcd[0], dp->psr_dpcd[1], dp->psr_dpcd[2], dp->psr_dpcd[3],
++					    dp->pr_dpcd,
++					    dp->psr.sink_support ? 1 : 0,
++					    dp->psr.sink_psr2_support ? 1 : 0,
++					    dp->psr.sink_panel_replay_support ? 1 : 0,
++					    dp->psr.source_support ? 1 : 0,
++					    dp->psr.source_panel_replay_support ? 1 : 0,
++					    dp->psr.enabled ? 1 : 0,
++					    dp->psr.active ? 1 : 0);
++				}
++				break;
++			}
++		}
++	}
++
++	/* Active display power domains (index:count) */
++	if (off > 0 && off < max) {
++		off += snprintf(out + off, max - off, " doms=");
++		int shown = 0;
++		for (int d = 0; d < POWER_DOMAIN_NUM && shown < 10 && off < max - 12; d++) {
++			int cnt = i915->display.power.domains.domain_use_count[d];
++			if (cnt > 0) {
++				off += snprintf(out + off, max - off, "%s%d:%d", shown ? "," : "", d, cnt);
++				shown++;
++			}
++		}
++	}
++	if (off > 0 && off < max - 2) {
++		off += snprintf(out + off, max - off, " ");
++		off += xg_dyn_psr_diag_text(out + off, max - off);
++	}
++	return (off);
+ }
+diff -ruN --exclude=out --exclude=*.o --exclude=*.d --exclude=*.kext --exclude=.DS_Store a/shim/src/xnu/xg_kext.cpp b/shim/src/xnu/xg_kext.cpp
+--- a/shim/src/xnu/xg_kext.cpp	2026-12-02 11:15:15
++++ b/shim/src/xnu/xg_kext.cpp	2026-12-02 17:26:30
+@@ -345,7 +345,10 @@
+ extern "C" int
+ xg_sleep_exec_enter(unsigned long cmd)
+ {
+-	return xg_sleep_gate_enter_impl(cmd, true);
++	int rc = xg_sleep_gate_enter_impl(cmd, true);
++	if (rc == 0 && cmd != 0x504D0001u)
++		xg_dyn_psr_kick();
++	return rc;
+ }
+ 
+ extern "C" int
+@@ -702,11 +705,13 @@
+ 	 * phys page array, npages, surface bytes) / "xgFlipUnmap" (slot, surface bytes): zero-copy scanout.  The
+ 	 * accelerator writes PLANE_SURF itself; this side owns the GGTT slots and the PTEs. */
+ 	if (name && name->isEqualTo("xgFlipInit") && p3 && p4) {
++		xg_dyn_psr_kick();
+ 		int err = xg_flip_init((unsigned long long)(uintptr_t)p1, (unsigned int)(uintptr_t)p2,
+ 		    (unsigned long long *)p3, (unsigned int *)p4);
+ 		return (err == 0 ? kIOReturnSuccess : kIOReturnError);
+ 	}
+ 	if (name && name->isEqualTo("xgFlipMap") && p2) {
++		xg_dyn_psr_kick();
+ 		int err = xg_flip_map((unsigned int)(uintptr_t)p1, (unsigned long long)(uintptr_t)p4,
+ 		    (const unsigned long long *)p2, (unsigned int)(uintptr_t)p3);
+ 		return (err == 0 ? kIOReturnSuccess : kIOReturnError);
+@@ -2328,6 +2333,20 @@
+ 	IOFree(b, 512);
+ 	return err;
+ }
++static int
++xegfx_dyn_psr_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
++{
++	if (gSleepGateClosed)
++		return EBUSY;
++	int v = xg_dyn_psr_get();
++	int err = sysctl_handle_int(nullptr, &v, 0, req);
++	if (err || req->newptr == USER_ADDR_NULL)
++		return err;
++	int rc = xg_dyn_psr_set(v ? 1 : 0);
++	return rc < 0 ? ENODEV : 0;
++}
++SYSCTL_PROC(_debug, OID_AUTO, xegfx_dyn_psr, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
++    xegfx_dyn_psr_sysctl, "I", "Dynamic PSR1 + on-demand vblank runtime toggle (0=active/off, 1=on)");
+ SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
+     xegfx_pm_diag_sysctl, "A", "Read-only GPU PM diagnostics: GT0 RC6, GT1 Media MC6, DMC DC5/DC6");
+ static inline uint64_t
+@@ -2618,6 +2637,7 @@
+ 	&sysctl__debug_xegfx_gt_act,
+ 	&sysctl__debug_xegfx_gt_min,
+ 	&sysctl__debug_xegfx_pm_diag,
++	&sysctl__debug_xegfx_dyn_psr,
+ 	&sysctl__debug_xegfx_pcie_diag,
+ };
+ 
+@@ -3235,8 +3255,12 @@
+ 					 * No DPT either (§32.16): a Tile4 plane then reads the GGTT directly, so the accel's slots
+ 					 * work for Tile4 frames as they do for linear ones (with DPT, PLANE_SURF names a page table).
+ 					 */
++					int dyn_psr_arg = 0;
++					(void)PE_parse_boot_argn("xegfx.dyn_psr", &dyn_psr_arg, sizeof(dyn_psr_arg));
+ 					snprintf(kv, sizeof(kv), " compat.linuxkpi.i915_xegfx_no_display=0 compat.linuxkpi.i915_xegfx_kms=%u%s",
+-					    kms, kms >= 2 ? " compat.linuxkpi.i915_enable_psr=0 compat.linuxkpi.i915_enable_dpt=0" : "");
++					    kms, kms >= 2 ? (dyn_psr_arg == 1 ?
++					        " compat.linuxkpi.i915_enable_psr=1 compat.linuxkpi.i915_enable_dpt=0" :
++					        " compat.linuxkpi.i915_enable_psr=0 compat.linuxkpi.i915_enable_dpt=0") : "");
+ 					strlcat(xg_env, kv, sizeof(xg_env));
+ 					IOLog("XeGfx: staged eDP takeover armed by NVRAM xegfx-disp-kms=%u (%s)\n", kms,
+ 					    kms == 1 ? "K1 read-only adoption" : kms == 2 ? "K2a read-only adoption + atomic check" :

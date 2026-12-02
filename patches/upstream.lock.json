@@ -154,6 +154,14 @@
         {
           "file": "patches/graphics/0017-xemtl-sandbox-shader-cache.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0018-xegfx-dyn-psr1-and-arl-dc5-diag.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0019-xkpi-dyn-psr1-ondemand-vblank.patch",
+          "status": "production"
         }
       ]
     }

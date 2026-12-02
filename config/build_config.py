@@ -580,9 +580,11 @@ def assemble_config(random_smbios: bool = False) -> dict:
         }
     }
 
-    # 3. Kernel.Add: 37 项显式声明（29 启用 + 8 禁用），杜绝隐式目录猜想
+    # 3. Kernel.Add: 39 项显式声明（31 启用 + 8 禁用），杜绝隐式目录猜想
     kext_specs = [
         ("Lilu.kext", True, "Core patcher", "Contents/MacOS/Lilu", None),
+        ("CPUFriend.kext", True, "CPUFriend 1.3.0 - X86PlatformPlugin HWP EPP/LPM tuning", "Contents/MacOS/CPUFriend", None),
+        ("CPUFriendDataProvider.kext", True, "ThinkBook 14 G7+ IAH tuned MacBookPro16,2 FrequencyVectors (EPP 0xA4, PB 10, LPM 2.8GHz)", "", None),
         ("AppleALC.kext", True, "AppleALC 1.9.8 (must load AFTER Lilu.kext and BEFORE SimpleHDA.kext)", "Contents/MacOS/AppleALC", {"Arch": "x86_64"}),
         ("SimpleHDA.kext", True, "SimpleHDA 1.0.2 restores AppleHDA in memory on Tahoe (must load AFTER AppleALC.kext)", "Contents/MacOS/SimpleHDA", {"Arch": "x86_64", "MinKernel": "25.0.0"}),
         ("CpuTscSync.kext", True, "TSC synchronization across hybrid cores", "Contents/MacOS/CpuTscSync", None),
@@ -652,7 +654,7 @@ def assemble_config(random_smbios: bool = False) -> dict:
         "SystemAudioVolume": b"\x46",
         "bluetoothExternalDongleFailed": b"\x00",
         "bluetoothInternalControllerInfo": b"\x00" * 14,
-        "boot-args": "-v keepsyms=1 debug=0x100 revpatch=sbvmm,cpuname revcpu=1 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 -ibtcompatbeta xegfx.nvram_trace=0 xegfx.irqoff_check=0 -xedisp=1 -s0ixd3 -s0ixnogpureset -s0ixdbg -s0ixwifipm",
+        "boot-args": "-v keepsyms=1 debug=0x100 revpatch=sbvmm,cpuname revcpu=1 amfi_get_out_of_my_way=0x1 ipc_control_port_options=0 -ibtcompatbeta xegfx.nvram_trace=0 xegfx.irqoff_check=0 -xedisp=1 -s0ixd3 -s0ixnogpureset -s0ixdbg -s0ixwifipm xegfx.dyn_psr=1 -cpufbeta",
         "csr-active-config": bytes.fromhex("430A0000"),
         "prev-lang:kbd": b"zh-Hans:252",
         "run-efi-updater": "No",

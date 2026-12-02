@@ -86,8 +86,8 @@ def check_config_safety() -> list[str]:
         errs.append(f"config/config.plist 的 SystemSerialNumber 必须保持占位值 W00000000001，实际为 {serial!r}")
 
     kexts = cfg.get("Kernel", {}).get("Add", [])
-    if len(kexts) != 37:
-        errs.append(f"Kernel.Add 期望 37 项，实际为 {len(kexts)}")
+    if len(kexts) != 39:
+        errs.append(f"Kernel.Add 期望 39 项，实际为 {len(kexts)}")
     enabled_names = [k.get("BundlePath", "") for k in kexts if k.get("Enabled")]
     voodoo_inputs = [n for n in enabled_names if n.endswith("VoodooInput.kext")]
     if len(voodoo_inputs) != 1:
@@ -97,6 +97,10 @@ def check_config_safety() -> list[str]:
 
     try:
         idx_lilu = enabled_names.index("Lilu.kext")
+        idx_cpuf = enabled_names.index("CPUFriend.kext")
+        idx_cpufp = enabled_names.index("CPUFriendDataProvider.kext")
+        if not (idx_lilu < idx_cpuf < idx_cpufp):
+            errs.append("电源频率向量加载顺序违反 Lilu -> CPUFriend -> CPUFriendDataProvider")
         idx_alc = enabled_names.index("AppleALC.kext")
         idx_shda = enabled_names.index("SimpleHDA.kext")
         if not (idx_lilu < idx_alc < idx_shda):
