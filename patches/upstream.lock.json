@@ -122,6 +122,10 @@
         {
           "file": "patches/graphics/0009-xegfx-irqoff-bootarg-and-pm-diag.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0010-xemtl-daily-perf-rootfix.patch",
+          "status": "production"
         }
       ]
     }

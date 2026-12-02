@@ -686,7 +686,7 @@ def assemble_config(random_smbios: bool = False) -> dict:
         make_drv("OpenHfsPlus.efi", True, "HFS+ filesystem driver"),
         make_drv("ResetNvramEntry.efi", True, "NVRAM reset picker entry"),
         make_drv("ToggleSipEntry.efi", True, "SIP toggle picker entry"),
-        make_drv("LegionCbmrFix.efi", False, "Optional Lenovo CBMR unload driver"),
+        make_drv("LegionCbmrFix.efi", True, "Lenovo CBMR unload driver (fixes 0x180000000 pmap_recycle_page panic)"),
     ]
     return cfg
 

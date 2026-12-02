@@ -1,0 +1,420 @@
+diff -ruN a/plugin/NVMTLEventSync.m b/plugin/NVMTLEventSync.m
+--- a/plugin/NVMTLEventSync.m	2026-12-01 15:03:58
++++ b/plugin/NVMTLEventSync.m	2026-12-02 09:44:16
+@@ -246,11 +246,18 @@
+     holds->t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); holds->nparts = (unsigned)cb->_parts.count;   // §37.29
+     for (XeMTLSubmissionPart *part in cb->_parts) if ([part isKindOfClass:[XeMTLSubmissionPart class]] && part->waitEvent) holds->nwaits++;
+     if (holds->early) {
++        // nullmoth b7e8013 (#566): one kernel mark per (surfaceID, plane) per commit to cut redundant accel lock ioctls.
+         NSMutableSet *dirtied = [NSMutableSet new];
++        NSMutableDictionary<NSNumber *, NSNumber *> *marked = [NSMutableDictionary new];
+         for (XeMTLSubmissionPart *part in cb->_parts) {
+             if (![part isKindOfClass:[XeMTLSubmissionPart class]]) continue;
+-            for (XeMTLTexture *t in part->surfaces)
+-                if (t->_surf && t->_vramOn && !nvmtl_vk_surface_dirty((uint32_t)IOSurfaceGetID(t->_surf), (uint32_t)t->_plane)) [dirtied addObject:t];
++            for (XeMTLTexture *t in part->surfaces) {
++                if (!t->_surf || !t->_vramOn) continue;
++                const uint32_t sid = (uint32_t)IOSurfaceGetID(t->_surf), plane = (uint32_t)t->_plane;
++                NSNumber *key = @(((uint64_t)sid << 8) | (plane & 0xffu)), *done = marked[key];
++                if (!done) { done = @(nvmtl_vk_surface_dirty(sid, plane)); marked[key] = done; }
++                if (!done.intValue) [dirtied addObject:t];
++            }
+         }
+         holds->dirtied = dirtied;
+     }
+diff -ruN a/plugin/NVMTLLibraryLoad.m b/plugin/NVMTLLibraryLoad.m
+--- a/plugin/NVMTLLibraryLoad.m	2026-12-01 15:03:10
++++ b/plugin/NVMTLLibraryLoad.m	2026-12-02 09:44:16
+@@ -1264,6 +1264,171 @@
+     return d;
+ }
+ 
++// NvGfx#11 + nullmoth 2635d4f178: async cache I/O (off WindowServer main thread) + 2-thread .fcwarm.v1 pre-warming.
++static dispatch_queue_t nvmtl_cache_io_queue(void) {
++    static dispatch_queue_t q; static dispatch_once_t once;
++    dispatch_once(&once, ^{ q = dispatch_queue_create("xemtl.cache-io", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
++    return q;
++}
++static void nvmtl_cache_io(dispatch_block_t blk) {
++    if (!blk) return;
++    if (getenv("XEMTL_CACHE_SYNC_IO") || getenv("NVMTL_CACHE_SYNC_IO")) { blk(); return; }
++    dispatch_async(nvmtl_cache_io_queue(), blk);
++}
++static void nvmtl_cache_touch(NSString *path) {
++    if (!path) return;
++    NSString *p = [path copy];
++    nvmtl_cache_io(^{ utimes(p.fileSystemRepresentation, NULL); });
++}
++
++#define NVMTL_FCWARM_RECORD_MS 100
++#define NVMTL_FCWARM_MAX_RECORDS 1024
++#define NVMTL_FCWARM_JOIN_SEC 60
++static int nvmtl_fcwarm_on(void) {
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("XEMTL_FCWARM_OFF");
++        if (!e || !*e) e = getenv("NVMTL_FCWARM_OFF");
++        on = (e && *e && *e != '0') ? 0 : 1;
++    }
++    return on;
++}
++static NSString *nvmtl_fcwarm_records_path(void) {
++    NSString *d = nvmtl_spvcache_dir();
++    return d ? [d stringByAppendingPathComponent:@".fcwarm.v1"] : nil;
++}
++static NSString *nvmtl_fcwarm_air_hex(XeMTLAirDigest *ad) {
++    CC_SHA256_CTX c = ad->_ctx;
++    unsigned char h[CC_SHA256_DIGEST_LENGTH];
++    CC_SHA256_Final(h, &c);
++    char hex[2 * CC_SHA256_DIGEST_LENGTH + 1];
++    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) snprintf(hex + 2 * i, 3, "%02x", h[i]);
++    return @(hex);
++}
++static os_unfair_lock gFcWarmLock = OS_UNFAIR_LOCK_INIT;
++static NSMutableSet<NSString *> *gFcWarmRecorded;
++static NSMutableSet<NSString *> *gFcWarmKicked;
++static NSMutableDictionary<NSString *, dispatch_group_t> *gFcWarmInFlight;
++static void nvmtl_fcwarm_load_locked(NSString *file) {
++    if (gFcWarmRecorded) return;
++    gFcWarmRecorded = [NSMutableSet set]; gFcWarmKicked = [NSMutableSet set]; gFcWarmInFlight = [NSMutableDictionary dictionary];
++    NSString *text = file ? [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL] : nil;
++    for (NSString *line in [text componentsSeparatedByString:@"\n"])
++        if (line.length > 65 && [line characterAtIndex:64] == ' ' && gFcWarmRecorded.count < NVMTL_FCWARM_MAX_RECORDS)
++            [gFcWarmRecorded addObject:line];
++}
++static void nvmtl_fcwarm_record(XeMTLAirDigest *ad, NSData *key) {
++    NSString *file = nvmtl_fcwarm_records_path();
++    if (!file || !ad || !key) return;
++    NSString *line = [NSString stringWithFormat:@"%@ %@", nvmtl_fcwarm_air_hex(ad), [key base64EncodedStringWithOptions:0]];
++    os_unfair_lock_lock(&gFcWarmLock);
++    nvmtl_fcwarm_load_locked(file);
++    const BOOL fresh = ![gFcWarmRecorded containsObject:line] && gFcWarmRecorded.count < NVMTL_FCWARM_MAX_RECORDS;
++    if (fresh) [gFcWarmRecorded addObject:line];
++    os_unfair_lock_unlock(&gFcWarmLock);
++    if (!fresh) return;
++    NSData *append = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
++    NSString *fileCopy = [file copy];
++    nvmtl_cache_io(^{
++        int fd = open(fileCopy.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
++        if (fd < 0) return;
++        if (write(fd, append.bytes, append.length) != (ssize_t)append.length) nvlog("fc warm-up: record write failed: %s", strerror(errno));
++        close(fd);
++    });
++}
++static BOOL nvmtl_fcwarm_unpack(NSData *key, NSString **stage, NSMutableData **packed, size_t *n) {
++    NSDictionary *cfg = [NSJSONSerialization JSONObjectWithData:key options:0 error:NULL];
++    NSDictionary *fc = [cfg isKindOfClass:[NSDictionary class]] ? cfg[@"constants"] : nil;
++    NSString *st = [cfg isKindOfClass:[NSDictionary class]] ? cfg[@"stage"] : nil;
++    if (![fc isKindOfClass:[NSDictionary class]] || ![st isKindOfClass:[NSString class]] || !fc.count || fc.count > 4096) return NO;
++    const NSUInteger cap = fc.count;
++    NSMutableData *m = [NSMutableData dataWithLength:cap * (2 * sizeof(uint32_t) + sizeof(uint8_t *) + 16)];
++    uint32_t *idx = m.mutableBytes, *sz = idx + cap;
++    const uint8_t **pay = (const uint8_t **)(sz + cap);
++    uint8_t (*bytes)[16] = (uint8_t (*)[16])(pay + cap);
++    size_t k = 0;
++    for (NSString *ks in fc) {
++        NSArray *a = fc[ks];
++        if (![ks isKindOfClass:[NSString class]] || ![a isKindOfClass:[NSArray class]] || !a.count || a.count > 16) return NO;
++        idx[k] = (uint32_t)ks.integerValue; sz[k] = (uint32_t)a.count;
++        for (NSUInteger j = 0; j < a.count; j++) {
++            if (![a[j] isKindOfClass:[NSNumber class]]) return NO;
++            bytes[k][j] = (uint8_t)[a[j] unsignedCharValue];
++        }
++        pay[k] = bytes[k]; k++;
++    }
++    *stage = st; *packed = m; *n = k;
++    return YES;
++}
++static dispatch_queue_t nvmtl_fcwarm_queue(void) {
++    static dispatch_queue_t q; static dispatch_once_t once;
++    dispatch_once(&once, ^{ q = dispatch_queue_create("xemtl.fc-warm", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_UTILITY, 0)); });
++    return q;
++}
++static dispatch_semaphore_t nvmtl_fcwarm_slots(void) {
++    static dispatch_semaphore_t s; static dispatch_once_t once;
++    dispatch_once(&once, ^{ s = dispatch_semaphore_create(2); });
++    return s;
++}
++static void nvmtl_fcwarm_kick(NSString *ll, XeMTLAirDigest *ad, NSString *mine) {
++    NSString *file = nvmtl_fcwarm_records_path();
++    if (!file || !ad || !nvmtl_fcwarm_on()) return;
++    NSString *hex = nvmtl_fcwarm_air_hex(ad);
++    NSMutableArray<NSData *> *keys = [NSMutableArray array];
++    os_unfair_lock_lock(&gFcWarmLock);
++    nvmtl_fcwarm_load_locked(file);
++    const BOOL first = ![gFcWarmKicked containsObject:hex];
++    if (first) {
++        [gFcWarmKicked addObject:hex];
++        for (NSString *line in gFcWarmRecorded) {
++            if (![line hasPrefix:hex]) continue;
++            NSData *key = [[NSData alloc] initWithBase64EncodedString:[line substringFromIndex:65] options:0];
++            if (key) [keys addObject:key];
++        }
++    }
++    os_unfair_lock_unlock(&gFcWarmLock);
++    if (!keys.count) return;
++    unsigned queued = 0;
++    for (NSData *key in keys) {
++        NSString *path = nvmtl_spvcache_path_air(ad, key, @"fc1");
++        if (!path || [path isEqualToString:mine] || [[NSFileManager defaultManager] fileExistsAtPath:path]) continue;
++        NSString *stage = nil; NSMutableData *packed = nil; size_t n = 0;
++        if (!nvmtl_fcwarm_unpack(key, &stage, &packed, &n)) continue;
++        dispatch_group_t g = dispatch_group_create();
++        os_unfair_lock_lock(&gFcWarmLock);
++        const BOOL taken = gFcWarmInFlight[path] != nil;
++        if (!taken) gFcWarmInFlight[path] = g;
++        os_unfair_lock_unlock(&gFcWarmLock);
++        if (taken) continue;
++        queued++;
++        dispatch_group_async(g, nvmtl_fcwarm_queue(), ^{
++            dispatch_semaphore_wait(nvmtl_fcwarm_slots(), DISPATCH_TIME_FOREVER);
++            const uint32_t *idx = packed.bytes, *sz = idx + n;
++            const uint8_t *const *pay = (const uint8_t *const *)(sz + n);
++            NSString *e = nil;
++            NSData *spv = [[NSFileManager defaultManager] fileExistsAtPath:path] ? nil
++                        : nvmtl_translate_with_fc(ll, stage, idx, sz, pay, n, &e);
++            if (spv && nvmtl_is_spirv(spv) && [spv writeToFile:path atomically:YES]) gFcStored++;
++            else if (!spv && e) nvlog("fc warm-up: a recorded set no longer translates: %s", e.UTF8String);
++            dispatch_semaphore_signal(nvmtl_fcwarm_slots());
++            os_unfair_lock_lock(&gFcWarmLock);
++            [gFcWarmInFlight removeObjectForKey:path];
++            os_unfair_lock_unlock(&gFcWarmLock);
++        });
++    }
++    if (queued) nvlog("fc warm-up: %u recorded variant(s) of this function translating in the background", queued);
++}
++static BOOL nvmtl_fcwarm_join(NSString *path) {
++    if (!path || !nvmtl_fcwarm_on()) return NO;
++    os_unfair_lock_lock(&gFcWarmLock);
++    dispatch_group_t g = gFcWarmInFlight[path];
++    os_unfair_lock_unlock(&gFcWarmLock);
++    if (!g) return NO;
++    const long timedOut = dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, (int64_t)NVMTL_FCWARM_JOIN_SEC * NSEC_PER_SEC));
++    nvlog("fc warm-up: JOINED the background translation%s", timedOut ? " - it did not finish in time, translating here" : "");
++    return !timedOut;
++}
++
+ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *name, NSDictionary *constants,
+                                        const uint32_t *idx, const uint32_t *sizes,
+                                        const uint8_t *const *payloads, size_t n, NSString **err)
+@@ -1279,15 +1444,17 @@
+     NSString *memoKey = path ?: nvmtl_spvcache_memo_key_air(airDigest, json, @"fc1");
+     uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     const BOOL fcCacheOn = !getenv("XEMTL_FCCACHE_OFF");
++    if (fcCacheOn) nvmtl_fcwarm_kick(ll, airDigest, path);
+     NSData *hit = fcCacheOn ? [nvmtl_memo() objectForKey:memoKey] : nil;
+-    if (hit) { gFcHit++; if (path) utimes(path.fileSystemRepresentation, NULL); return hit; }   // keep the trimmer's age order
++    if (hit) { gFcHit++; nvmtl_cache_touch(path); return hit; }   // keep the trimmer's age order off the caller
+     if (fcCacheOn && path) hit = [NSData dataWithContentsOfFile:path];
++    if (fcCacheOn && path && !hit && nvmtl_fcwarm_join(path)) hit = [NSData dataWithContentsOfFile:path];
+     // </wtl>
+     uint32_t magic = 0;
+     if (hit.length >= 20 && hit.length % 4 == 0) {
+         memcpy(&magic, hit.bytes, 4);
+         if (magic == 0x07230203) {
+-            gFcHit++; utimes(path.fileSystemRepresentation, NULL);
++            gFcHit++; nvmtl_cache_touch(path);
+             [nvmtl_memo() setObject:hit forKey:memoKey cost:hit.length];   // <wtl>
+             nvlog("fc cache: HIT %s %lu B %.1f ms [%lu hit, %lu miss, %lu stored]", name.UTF8String,
+                   (unsigned long)hit.length, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6,
+@@ -1297,11 +1464,18 @@
+     }
+     gFcMiss++;
+     NSData *result = nvmtl_translate_with_fc(ll, stage, idx, sizes, payloads, n, err);
++    const uint64_t elapsed_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0;
++    if (result && fcCacheOn && path && nvmtl_fcwarm_on() &&
++        elapsed_ns >= (uint64_t)NVMTL_FCWARM_RECORD_MS * 1000000ull)
++        nvmtl_fcwarm_record(airDigest, json);
+     if (result) {
+-        if (path && [result writeToFile:path atomically:YES]) gFcStored++;
++        if (path) {
++            NSData *stored = [result copy]; NSString *file = [path copy];
++            nvmtl_cache_io(^{ if ([stored writeToFile:file atomically:YES]) gFcStored++; });
++        }
+         if (fcCacheOn && nvmtl_is_spirv(result)) [nvmtl_memo() setObject:result forKey:memoKey cost:result.length];   // <wtl>
+         nvlog("fc cache: miss %s %lu B %.1f ms [%lu hit, %lu miss, %lu stored]", name.UTF8String,
+-              (unsigned long)result.length, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6,
++              (unsigned long)result.length, elapsed_ns / 1e6,
+               gFcHit, gFcMiss, gFcStored);
+     }
+     return result;
+diff -ruN a/plugin/NVMTLObjects.m b/plugin/NVMTLObjects.m
+--- a/plugin/NVMTLObjects.m	2026-12-01 15:03:58
++++ b/plugin/NVMTLObjects.m	2026-12-02 09:44:16
+@@ -857,8 +857,16 @@
+     if (!d) return nil;
+     if (d.textureType == MTLTextureTypeTextureBuffer) return nvmtl_texbuf_make(self, d, offset);
+     size_t w = d.width, h = d.height;
+-    if (d.textureType != MTLTextureType2D || d.mipmapLevelCount > 1 || d.sampleCount > 1 || d.arrayLength > 1 || d.depth > 1
+-        || !w || !h || w > UINT32_MAX || h > UINT32_MAX) {
++    // WTLIntelGfx #31: WindowServer requests 108x108 mips-7 read-only linear buffer textures for blur/icon pyramids.
++    // Refusing them drops WindowServer onto a 73-232 ms software slow path. Allow read-only 2D mipmapped views as
++    // single-level level-0 linear aliases (zero-padded stand-in if a short glyph atlas overruns the buffer), while
++    // keeping unaligned pitches refused so small masks continue to use the software fallback.
++    const BOOL roMipView = (d.textureType == MTLTextureType2D && d.mipmapLevelCount > 1
++        && d.sampleCount == 1 && d.arrayLength == 1 && d.depth == 1
++        && !(d.usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget))
++        && w && h && w <= UINT32_MAX && h <= UINT32_MAX);
++    if (!roMipView && (d.textureType != MTLTextureType2D || d.mipmapLevelCount > 1 || d.sampleCount > 1 || d.arrayLength > 1 || d.depth > 1
++        || !w || !h || w > UINT32_MAX || h > UINT32_MAX)) {
+         nvlog("buffer newTextureWithDescriptor:offset:%lu bytesPerRow:%lu: type %lu %zux%zu (mips %lu, samples %lu, array %lu, depth %lu) "
+               "is not built - only a 2D single-level linear view -> nil", (unsigned long)offset, (unsigned long)bpr, (unsigned long)d.textureType,
+               w, h, (unsigned long)d.mipmapLevelCount, (unsigned long)d.sampleCount, (unsigned long)d.arrayLength, (unsigned long)d.depth);
+@@ -866,14 +874,39 @@
+     uint32_t vkf = 0, bpp = 0; int a8 = 0;
+     if (nvmtl_pixfmt_public(d.pixelFormat, &vkf, &bpp, &a8)) {
+         nvlog("buffer newTextureWithDescriptor: pixelFormat %lu has no VkFormat -> nil", (unsigned long)d.pixelFormat); return nil; }
++    XeMTLBuffer *srcBuf = self;
++    NSUInteger srcOff = offset;
++    BOOL paddedStandin = NO;
++    if (roMipView) {
++        if (!bpp) bpp = 4;
++        if (bpr < (size_t)w * bpp || (bpr % 32) != 0) {
++            nvlog("buffer newTextureWithDescriptor: roMipView %zux%zu bpr %lu refused (unaligned)", w, h, (unsigned long)bpr);
++            return nil;
++        }
++        const size_t need = (size_t)bpr * (h - 1) + (size_t)w * bpp;
++        if (offset > _b.size || need > _b.size - offset) {
++            const size_t padSize = (size_t)bpr * h;
++            XeMTLBuffer *pad = (XeMTLBuffer *)[[self device] newBufferWithLength:padSize options:MTLResourceStorageModeShared];
++            if (!pad || !pad->_b.map) return nil;
++            memset(pad->_b.map, 0, padSize);
++            if (_b.map && offset < _b.size) {
++                size_t avail = _b.size - offset;
++                if (avail > padSize) avail = padSize;
++                memcpy(pad->_b.map, (const char *)_b.map + offset, avail);
++            }
++            srcBuf = pad; srcOff = 0; paddedStandin = YES;
++        }
++        { static int saidMip; if (!saidMip++) nvlog("buffer newTextureWithDescriptor: roMipView %zux%zu (mips %lu) -> level-0 linear %s (said once)",
++            w, h, (unsigned long)d.mipmapLevelCount, paddedStandin ? "padded stand-in" : "direct alias"); }
++    }
+     XeMTLTexture *t = [XeMTLTexture new];
+     static int noRecycle = -1; if (noRecycle < 0) { noRecycle = getenv("XEMTL_NO_BUFTEX_RECYCLE") != NULL;
+         nvlog("buffer texture: dres R3 recycle %s", noRecycle ? "OFF (NVMTL_NO_BUFTEX_RECYCLE)" : "ON"); }
+     const uint32_t bkey[12] = { 2, (uint32_t)w, (uint32_t)h, vkf, bpp, (uint32_t)a8, (d.usage & MTLTextureUsageShaderWrite) != 0,
+-        (d.usage & MTLTextureUsageRenderTarget) != 0, (uint32_t)offset, (uint32_t)((uint64_t)offset >> 32), (uint32_t)bpr, (uint32_t)((uint64_t)bpr >> 32) };
+-    const BOOL brec = !noRecycle && _nbpk && nvmtl_bpark_take(self, bkey, &t->_i) == 0;
++        (d.usage & MTLTextureUsageRenderTarget) != 0, (uint32_t)srcOff, (uint32_t)((uint64_t)srcOff >> 32), (uint32_t)bpr, (uint32_t)((uint64_t)bpr >> 32) };
++    const BOOL brec = !noRecycle && !paddedStandin && srcBuf->_nbpk && nvmtl_bpark_take(srcBuf, bkey, &t->_i) == 0;
+     if (!brec && nvmtl_vk_image_create_buffer_alias((uint32_t)w, (uint32_t)h, vkf, bpp, a8, (d.usage & MTLTextureUsageShaderWrite) != 0,
+-                                           (d.usage & MTLTextureUsageRenderTarget) != 0, &_b, offset, bpr, &t->_i)) {
++                                           (d.usage & MTLTextureUsageRenderTarget) != 0, &srcBuf->_b, srcOff, bpr, &t->_i)) {
+         nvlog("buffer newTextureWithDescriptor:offset:%lu bytesPerRow:%lu (%zux%zu fmt %lu, buffer %lu B, storage %lu) -> nil (reason above)",
+               (unsigned long)offset, (unsigned long)bpr, w, h, (unsigned long)d.pixelFormat, (unsigned long)_b.size, (unsigned long)_storage);
+         return nil; }
+@@ -883,9 +916,9 @@
+     t->_stex = t->_i.storage != 0;
+     t->_ropt |= (MTLResourceOptions)d.storageMode << MTLResourceStorageModeShift;
+     t->_usage = d.usage;
+-    _texSeen = YES;
+-    t->_backBuf = self; t->_backOff = offset; t->_backBPR = bpr;
+-    t->_bparkable = !noRecycle; memcpy(t->_pkey, bkey, sizeof bkey);
++    srcBuf->_texSeen = YES;
++    t->_backBuf = srcBuf; t->_backOff = srcOff; t->_backBPR = bpr;
++    t->_bparkable = !noRecycle && !paddedStandin; memcpy(t->_pkey, bkey, sizeof bkey);
+     atomic_fetch_add(brec ? &gBTRecycled : &gBTNew, 1); nvmtl_buftex_census(brec ? "recycled" : "new");
+     nvmtl_texture_desc_swizzle(t, d);
+     if (nvmtl_trace_on())
+diff -ruN a/plugin/XeMTLDevice.m b/plugin/XeMTLDevice.m
+--- a/plugin/XeMTLDevice.m	2026-12-01 15:03:10
++++ b/plugin/XeMTLDevice.m	2026-12-02 10:00:28
+@@ -54,18 +54,27 @@
+ static const char *g_prof_names[NVMTL_PROF_N] = { "setmd", "setc", "surfin", "bindpipe", "texnew", "drawenc", "salloc", "sbuild", "supdate" };
+ static double g_prof_scale;
+ typedef struct { int k; uint64_t t0; } nvmtl_prof_state;
+-static void nvmtl_prof_done(nvmtl_prof_state *s) {
+-    if (!s) return;
++static int g_prof_enabled = -1;
++static inline int nvmtl_prof_is_on(void) {
++    if (__builtin_expect(g_prof_enabled < 0, 0)) {
++        const char *e = getenv("XEMTL_PROF");
++        g_prof_enabled = ((e && *e && *e != '0') || access("/private/tmp/xemtl-prof", F_OK) == 0) ? 1 : 0;
++    }
++    return g_prof_enabled;
++}
++static inline void nvmtl_prof_done(nvmtl_prof_state *s) {
++    if (__builtin_expect(!s || !s->t0, 1)) return;
+     uint64_t t1 = mach_absolute_time();
+     if (!g_prof_scale) { mach_timebase_info_data_t tb; mach_timebase_info(&tb); g_prof_scale = (double)tb.numer / (double)tb.denom; }
+     unsigned long long us = (unsigned long long)((double)(t1 - s->t0) * g_prof_scale / 1000.0);
+     __atomic_fetch_add(&g_prof_us[s->k], us, __ATOMIC_RELAXED);
+     __atomic_fetch_add(&g_prof_n[s->k], 1, __ATOMIC_RELAXED);
+ }
+-#define NVMTL_PROF(k) nvmtl_prof_state _nvp_ __attribute__((cleanup(nvmtl_prof_done))) = { (int)(k), mach_absolute_time() }
+-static void nvmtl_prof_add(int k, uint64_t t0) { nvmtl_prof_state _s = { k, t0 }; nvmtl_prof_done(&_s); }
++#define NVMTL_PROF(k) nvmtl_prof_state _nvp_ __attribute__((cleanup(nvmtl_prof_done))) = { (int)(k), __builtin_expect(nvmtl_prof_is_on(), 0) ? mach_absolute_time() : 0 }
++static inline void nvmtl_prof_add(int k, uint64_t t0) { if (__builtin_expect(nvmtl_prof_is_on(), 0)) { nvmtl_prof_state _s = { k, t0 }; nvmtl_prof_done(&_s); } }
+ static void nvmtl_prof_text(char *out, size_t n, unsigned long long frames) {
+     int off = 0;
++    if (n) out[0] = 0;
+     if (!frames) frames = 1;
+     for (int k = 0; k < NVMTL_PROF_N; k++) {
+         unsigned long long us = __atomic_exchange_n(&g_prof_us[k], 0, __ATOMIC_RELAXED);
+@@ -84,20 +93,20 @@
+        XD_SURF_IMPORT, XD_SURF_US, XD_SUBMIT, XD_SUBMIT_US, XD_N };
+ static unsigned long long g_xd[XD_N];
+ static unsigned long long g_xd_last[XD_N];
+-static void nvmtl_xd_add(int k, unsigned long long n) {
+-    if (k >= 0 && k < XD_N) __atomic_fetch_add(&g_xd[k], n, __ATOMIC_RELAXED);
++static inline void nvmtl_xd_add(int k, unsigned long long n) {
++    if (__builtin_expect(nvmtl_prof_is_on(), 0) && k >= 0 && k < XD_N) __atomic_fetch_add(&g_xd[k], n, __ATOMIC_RELAXED);
+ }
+ static double nvmtl_xd_scale(void) {
+     static double s; if (!s) { mach_timebase_info_data_t tb; mach_timebase_info(&tb); s = (double)tb.numer / (double)tb.denom / 1000.0; }
+     return s;
+ }
+-static void nvmtl_xd_time(int k, uint64_t t0) {
+-    nvmtl_xd_add(k, (unsigned long long)((double)(mach_absolute_time() - t0) * nvmtl_xd_scale()));
++static inline void nvmtl_xd_time(int k, uint64_t t0) {
++    if (__builtin_expect(nvmtl_prof_is_on(), 0) && t0) nvmtl_xd_add(k, (unsigned long long)((double)(mach_absolute_time() - t0) * nvmtl_xd_scale()));
+ }
+ typedef struct { int k; uint64_t t0; } nvmtl_xd_state;
+-static void nvmtl_xd_finish(nvmtl_xd_state *s) { if (s) nvmtl_xd_time(s->k, s->t0); }
+-/* XDIFF scope timer: runs at every return of the enclosing function (clang cleanup attribute). */
+-#define NVMTL_XD(k) nvmtl_xd_state _xds_ __attribute__((cleanup(nvmtl_xd_finish))) = { (int)(k), mach_absolute_time() }
++static inline void nvmtl_xd_finish(nvmtl_xd_state *s) { if (__builtin_expect(s && s->t0, 0)) nvmtl_xd_time(s->k, s->t0); }
++/* XDIFF scope timer: zero-cost when XEMTL_PROF / /tmp/xemtl-prof is absent. */
++#define NVMTL_XD(k) nvmtl_xd_state _xds_ __attribute__((cleanup(nvmtl_xd_finish))) = { (int)(k), __builtin_expect(nvmtl_prof_is_on(), 0) ? mach_absolute_time() : 0 }
+ static void nvmtl_xd_text(char *out, size_t n, unsigned long long frames) {
+     unsigned long long d[XD_N];
+     for (int k = 0; k < XD_N; k++) {
+@@ -180,8 +189,18 @@
+ #if NVMTL_RELEASE
+     if (nvmtl_log_failure(t)) syslog(LOG_ERR, "NullMoth: %s", t);
+ #else
+-    syslog(LOG_NOTICE, "NVMTL: %s", t);
+-    FILE *f = fopen(nvmtl_log_path(), "a"); if (f) { fprintf(f, "pid %d NVMTL: %s\n", getpid(), t); fclose(f); }
++    static int g_verbose_log = -1;
++    if (__builtin_expect(g_verbose_log < 0, 0)) {
++        const char *e = getenv("XEMTL_VERBOSE");
++        g_verbose_log = ((e && *e && *e != '0') || access("/private/tmp/xemtl-verbose", F_OK) == 0) ? 1 : 0;
++    }
++    const int is_err = nvmtl_log_failure(t);
++    const int is_key = is_err || strstr(t, "fc cache: miss") || strstr(t, "fc warm-up:") || strstr(t, "roMipView") || strstr(t, "ws late:");
++    if (__builtin_expect(g_verbose_log || is_key, 0)) {
++        if (is_err) syslog(LOG_ERR, "NVMTL: %s", t);
++        else if (g_verbose_log) syslog(LOG_NOTICE, "NVMTL: %s", t);
++        FILE *f = fopen(nvmtl_log_path(), "a"); if (f) { fprintf(f, "pid %d NVMTL: %s\n", getpid(), t); fclose(f); }
++    }
+ #endif
+ }
+ 
+diff -ruN a/plugin/nvmtl_vk.c b/plugin/nvmtl_vk.c
+--- a/plugin/nvmtl_vk.c	2026-12-01 15:03:58
++++ b/plugin/nvmtl_vk.c	2026-12-02 09:44:16
+@@ -3031,7 +3031,13 @@
+     if (reserved) {
+         g_descPools[g_ndescPools] = g_desc_spare;
+         g_desc_spare = VK_NULL_HANDLE;
+-    } else if (nvmtl_make_desc_pool(g_ndescPools ? NVMTL_MAX_SETS * 2u : NVMTL_MAX_SETS, &g_descPools[g_ndescPools])) return -1;
++    } else {
++        const char *me = getprogname();
++        const int is_ws = (me && strcmp(me, "WindowServer") == 0);
++        const uint32_t cap = is_ws ? (g_ndescPools ? NVMTL_MAX_SETS * 2u : NVMTL_MAX_SETS)
++                                   : (g_ndescPools ? NVMTL_MAX_SETS : 512u);
++        if (nvmtl_make_desc_pool(cap, &g_descPools[g_ndescPools])) return -1;
++    }
+     g_ndescPools++;
+     if (g_ndescPools > 1) nvlog("vk: descriptor pool %u activated standby=%d open_ms=%.3f", g_ndescPools, reserved, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin)/1.e6);
+     return 0;

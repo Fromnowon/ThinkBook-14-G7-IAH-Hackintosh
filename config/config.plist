@@ -2034,9 +2034,9 @@
 				<key>Arguments</key>
 				<string></string>
 				<key>Comment</key>
-				<string>Optional Lenovo CBMR unload driver</string>
+				<string>Lenovo CBMR unload driver (fixes 0x180000000 pmap_recycle_page panic)</string>
 				<key>Enabled</key>
-				<false/>
+				<true/>
 				<key>HideVerbose</key>
 				<false/>
 				<key>LoadEarly</key>
