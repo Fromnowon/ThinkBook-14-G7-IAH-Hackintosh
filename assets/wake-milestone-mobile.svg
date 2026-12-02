@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="84" viewBox="0 0 400 84" role="img" aria-labelledby="wmm-t wmm-d">
-  <title id="wmm-t">最新进展：睡眠唤醒已修复</title>
-  <desc id="wmm-d">2026-12-01：合盖进入 S0ix 睡眠，短睡后按电源键与开盖均可恢复桌面。</desc>
+  <title id="wmm-t">最新进展：整晚睡眠与待机功耗达标</title>
+  <desc id="wmm-d">2026-12-02：7 小时 S0ix 过夜 98.9% 驻留，2.5s 秒醒；亮屏空载 SoC 降至 4.14 W。</desc>
   <style>
     .wm-font { font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
     @media (prefers-color-scheme: dark) {
@@ -20,11 +20,11 @@
   <g class="wm-font">
     <rect class="wm-badge-bg" x="14" y="12" width="56" height="19" rx="5" fill="#dff2e7"/>
     <text class="wm-badge-fg" x="42" y="25" text-anchor="middle" fill="#1b6540" font-size="11" font-weight="600">最新进展</text>
-    <text class="wm-meta" x="78" y="25" fill="#5a7a6a" font-size="11" font-weight="400">2026-12-01</text>
+    <text class="wm-meta" x="78" y="25" fill="#5a7a6a" font-size="11" font-weight="400">2026-12-02</text>
     <rect class="wm-pill-bg" x="268" y="12" width="118" height="19" rx="9.5" fill="#ffffff" stroke="#c4e1d1"/>
     <circle class="wm-accent-fill" cx="279" cy="21.5" r="2.8" fill="#1f7a4c"/>
-    <text class="wm-pill-fg" x="287" y="25" fill="#1b6540" font-size="11" font-weight="500">S0ix · 按键 / 开盖</text>
-    <text class="wm-title" x="14" y="49" fill="#153728" font-size="14.5" font-weight="600">睡眠唤醒已修复</text>
-    <text class="wm-desc" x="14" y="69" fill="#476858" font-size="12.5" font-weight="400">合盖进入 S0ix，短睡后按电源键或开盖可恢复桌面。</text>
+    <text class="wm-pill-fg" x="287" y="25" fill="#1b6540" font-size="11" font-weight="500">7h 过夜 · 98.9%</text>
+    <text class="wm-title" x="14" y="49" fill="#153728" font-size="14.5" font-weight="600">整晚睡眠与待机功耗达标</text>
+    <text class="wm-desc" x="14" y="69" fill="#476858" font-size="12.5" font-weight="400">7h 过夜 98.9% SLP_S0，2.5s 秒醒；空载 SoC 4.14 W。</text>
   </g>
 </svg>

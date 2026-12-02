@@ -5,7 +5,7 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.en.svg">
-    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest 2026-12-01: Sleep and wake fixed. Enters S0ix on lid close; power button and lid wake both restore the desktop after short sleep.">
+    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest 2026-12-02: 7h overnight S0ix (98.9% SLP_S0, 5 auto-resleeps) woke in 2.5s via power button; idle SoC Package cut to 4.14 W.">
   </picture>
 </p>
 
@@ -32,7 +32,7 @@ This repository is maintained as an auditable **source-and-patch tree for develo
 | :--- | :--- | :--- |
 | [acpi/](acpi/) | 11 production `.dsl` sources, [APIC converter](acpi/x2apic_to_lapic.py) & [experimental tables](acpi/experimental/) | Every table enforces `If (_OSI ("Darwin"))` to protect factory Windows 11; targets S0ix constraints, power gating & `GPRW` wake blocking |
 | [config/build_config.py](config/build_config.py) | Declarative OpenCore `1.0.8` generator emitting sanitized [config/config.plist](config/config.plist) | Manages `ACPI.Patch`, `DeviceProperties`, all 37 `Kernel.Add` entries & `boot-args`; run after edits to keep `.plist` in sync |
-| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | Full C++ source & portable [build.sh](kexts/ThinkBookECWake/build.sh) for `ECWK` (`TBEC0001`, GPE `0x6E`), plus codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) & [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) | Tunes pre-sleep `_Q47` draining, wake promotion (`PowerButton` / `LidOpen` / `Keyboard`) and board device maps |
+| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | Full C++ source & portable [build.sh](kexts/ThinkBookECWake/build.sh) for `ECWK` (`TBEC0001`, GPE `0x6E`) & BE200 `ASPM L1` restore, plus codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) & [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) | Tunes pre-sleep `_Q47` draining, wake promotion (`PowerButton` / `LidOpen` / `Keyboard`), BE200 `ASPM L1` auto-restore & board device maps |
 | [patches/](patches/) | Pinned upstream patch stacks (see [upstream.lock.json](patches/upstream.lock.json)) | Covers `i219-v`, `be200`, `voodoo-i2c` (LPSS D3 PM / `INTC105E` / `GXTP5100`) and `graphics/` (incl. graduated `XeMTL` / `C1` cursor patches) |
 | [tools/s0ix/](tools/s0ix/) | Read-only S0ix, PMC blocker, wake & battery drain scripts + [redact.sh](tools/s0ix/redact.sh) | Collects verifiable before/after A/B metrics when submitting sleep-drain or wake-fix PRs |
 | [scripts/verify_repo.py](scripts/verify_repo.py) | Cross-platform repository gate (mirrors [GitHub Actions CI](.github/workflows/ci.yml)) | Validates deterministic config generation, Darwin isolation, dual-boot quirks, lockfiles, local links & privacy |
@@ -47,10 +47,12 @@ Tested baseline: `21TK`, BIOS `R6CN24WW`, Tahoe `25A354`, Tianma `TMA2061` inter
 
 | Test conditions | Measurement |
 | :--- | :--- |
-| **Short sleep on AC**<br><sub>Full charge, peripherals attached</sub> | With Bluetooth and `ALC257` audio enabled, external USB-C meter power dropped to **1.60–1.61 W**; CPU package C10 residency ~**99%**, platform SLP_S0 residency **91.47%–92.74%**. |
-| **Overnight on battery**<br><sub>USB hub, flash drive, USB NIC & receiver</sub> | With default persistent `mode=3`, **7.35 h drained 92% → 83%** (~**1.22%/h**; `7.93 h` total incl. 8-min wake screen-on averaged **1.56 W**); all 5 DarkWakes returned to S0ix without a panic. |
+| **7h overnight on AC**<br><sub>2026-12-02 production baseline</sub> | `01:33 → 08:34` (`7 h 01 min`) achieved **`6 h 56 min 35 s` (`98.90%`) net hardware `SLP_S0`** residency and `C10: 99%`; **5 silent `DarkWake -> Maintenance Sleep`** cycles re-slept cleanly without waking the display, and a single power-button press restored the desktop in **`2.517 s`** with zero panics / zero `MMIO unreliable` and automatic BE200 `ASPM L1` reapply. |
+| **Short sleep power on AC**<br><sub>Full charge, peripherals attached</sub> | With Bluetooth and `ALC257` audio enabled, external USB-C meter power dropped to **1.60–1.61 W**; CPU package C10 residency ~**99%**, platform SLP_S0 residency **91.47%–92.74%**. |
+| **Overnight battery reference**<br><sub>Early run w/ USB hub, flash drive, USB NIC & receiver</sub> | With default persistent `mode=3`, **7.35 h drained 92% → 83%** (~**1.22%/h**; `7.93 h` total incl. wake screen-on averaged **1.56 W**); all 5 DarkWakes returned to S0ix without a panic (peripheral-free battery retest pending). |
+| **Desktop idle (lit screen)**<br><sub>31% brightness, `120 Hz` / `60 Hz`</sub> | Combining `ThinkBookECWake v1.2.2` (auto-restoring BE200 `PCIe ASPM L1` to clear live `SPA` gating) + [0009-xegfx-irqoff-bootarg-and-pm-diag.patch](patches/graphics/0009-xegfx-irqoff-bootarg-and-pm-diag.patch) (`xegfx.irqoff_check=0`, removing 50 Hz watchdog wakeups) lowered 120 Hz idle `SoC Package` power from `5.36–5.42 W` to **`4.14 W`** (pre-tuning unplugged wall meter baseline: `9.68 W @ 120 Hz` / `9.15 W @ 60 Hz`). |
 
-The overnight run used an earlier wake setup and ended in a forced restart. After adding `SSDT-ECWAKE-ThinkBook.aml` (`ECWK`) + `ThinkBookECWake v1.2.1` (pre-sleep `_Q47` draining, `25 ms` wake EC wait + bounded `GPE 0x6E` polling matching both `0x33`/`0x34` power-button queries & read-only ECMM recheck) alongside [0007-xegfxaccel-dm-dup-willsleep-guard.patch](patches/graphics/0007-xegfxaccel-dm-dup-willsleep-guard.patch) (blocking duplicate `WillSleep` across `DarkWake -> Maintenance Sleep` that stuck `fModeChangeCount` and left the display backlit-black) and [0008-xegfx-darkwake-d3-ioctl-gate.patch](patches/graphics/0008-xegfx-darkwake-d3-ioctl-gate.patch) (two-tier sleep gate for all DRM ioctls/`open`/`close` and `xgGtMin` while GPU is in PCI D3 during `DarkWake`, eliminating `MMIO unreliable` and `GuC reset` timeouts), a full `Software Sleep -> RTC/Maintenance DarkWake (46 s) -> Maintenance Sleep -> Full Wake` stress cycle passed with `dup_skip=1`, zero MMIO/GuC errors, zero false RTC promotions, and crisp desktop restore. A peripheral-free overnight battery retest is pending.
+With `SSDT-ECWAKE-ThinkBook.aml` (`ECWK`) + `ThinkBookECWake v1.2.2` (pre-sleep `_Q47` draining, `25 ms` wake EC wait + bounded `GPE 0x6E` polling matching both `0x33`/`0x34` power-button queries & read-only ECMM recheck, plus `+45 s` boot / `+10 s` post-wake BE200 `ASPM L1` restoration) alongside [0007-xegfxaccel-dm-dup-willsleep-guard.patch](patches/graphics/0007-xegfxaccel-dm-dup-willsleep-guard.patch) (blocking duplicate `WillSleep` across `DarkWake -> Maintenance Sleep` that previously left the display backlit-black) and [0008-xegfx-darkwake-d3-ioctl-gate.patch](patches/graphics/0008-xegfx-darkwake-d3-ioctl-gate.patch) (two-tier sleep gate for all DRM ioctls/`open`/`close` and `xgGtMin` while GPU is in PCI D3 during `DarkWake`, eliminating `MMIO unreliable` and `GuC reset` timeouts), the full 7-hour overnight test logged `dup_skip=5`, an unchanged `WindowServer` PID, persistent `debug.xegfx_sleep_mode=3`, **zero** `MMIO unreliable` / `GuC reset` / `Display Pipe` errors, and zero new `.panic` / `.ips` crashes.
 
 ### Desktop frame pacing
 
@@ -77,7 +79,7 @@ System Settings stayed in front with fixed window coordinates and an identical c
 | Hardware | Verified behavior |
 | :--- | :--- |
 | **Arc 140T graphics** | `XeGfx 0.0.44` and `XeMTL` drive 120 Hz (uncompressed HBR3 ×4); `XeGfxDisplay 0.5-m3d` provides `B1` backlight persistence; boot-time `idr_preload` preemption panic fixed. |
-| **S0ix sleep & wake** | Persistent `mode=3` S0ix suspend at boot (`C10: 99%`, `91%–93%` `SLP_S0`); `ECWK` + `ThinkBookECWake v1.2.2` (auto-restoring BE200 `ASPM L1` on boot & wake to gate `SPA`) and patches `0007`/`0008`/`0009` (`xegfx.irqoff_check=0`) restore desktop cleanly and cut idle `SoC Package` power (`5.4 W -> 4.14 W`). |
+| **S0ix sleep & wake** | Persistent `mode=3` S0ix suspend at boot (`7 h` overnight: `98.90%` `SLP_S0`, `C10: 99%`, 5 `DarkWake` auto-resleeps, `2.517 s` button wake); `ECWK` + `ThinkBookECWake v1.2.2` (BE200 `ASPM L1` restore) and `0007`/`0008`/`0009` (`xegfx.irqoff_check=0`) cut idle `SoC Package` power (`5.4 W -> 4.14 W`). |
 | **I219-V Ethernet** | `I219V24-K1Fix v4` negotiates 1GbE on built-in `en0` (`IOBuiltin=Yes`) and gates `GBE` + `PSF4` during sleep. |
 | **BE200 Wi-Fi & Bluetooth** | `AirportItlwm-25A354-OUI` (`en2`) + `-s0ixwifipm` reconnects after wake; Bluetooth `v2.5.3 + BlueToolFixup v2.7.5` stops `bluetoothd` 32s crash loops with zero sleep blockers. |
 | **Goodix trackpad** | `GXTP5100` uses native GPIO interrupts with single-frame jump correction; `I2C0` enables PCI D3 PM to clear LPSS gating and wake cleanly. |
@@ -100,7 +102,8 @@ When the Tianma panel switched to 120 Hz, the actual hardware pixel clock differ
 
 ## Next steps
 
-- [ ] **Peripheral-free overnight S0ix & PMC trimming.** Repeat overnight `mode=3` battery runs with USB peripherals detached, log DarkWakes and next-morning button wake, and trim the remaining `11` PMC blockers (PRs welcome per [CONTRIBUTING.md](CONTRIBUTING.md)).
+- [x] **7-hour overnight S0ix & next-morning wake validation (done 2026-12-02).** Validated `98.90%` net `SLP_S0` residency, 5 silent `DarkWake -> Maintenance Sleep` cycles, `2.517 s` power-button resume, and zero MMIO/GuC/crash errors on `ThinkBookECWake v1.2.2` + `0007`/`0008`/`0009`.
+- [ ] **Peripheral-free battery drain retest & PMC trimming.** Repeat overnight battery-only drain measurement with USB peripherals detached and trim the remaining `11` PMC blockers (PRs welcome per [CONTRIBUTING.md](CONTRIBUTING.md)).
 - [x] **On-device test of frame-pacing & HW cursor patches (done 2026-12-01).** Validated `XeMTLDriver` descriptor acceleration and the `C1` 120 Hz hardware cursor (with S0ix wake reapply) via single-variable A/B testing and a 60 s `mode=3` sleep/wake regression; graduated to [patches/graphics/](patches/graphics/).
 - [ ] **Validate optional experimental I/O.** Test BayHub SD cold-boot reads (`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`) and ELAN fingerprint unlock (`RidgeKey 1.1.1`) individually via clean patch PRs.
 

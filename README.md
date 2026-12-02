@@ -5,7 +5,7 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.svg">
-    <img src="assets/wake-milestone.svg" width="100%" alt="2026-12-01 最新进展：睡眠唤醒已修复。合盖进入 S0ix，短睡后按电源键或开盖都能恢复桌面。">
+    <img src="assets/wake-milestone.svg" width="100%" alt="2026-12-02 最新进展：7 小时 S0ix 整晚过夜（98.9% SLP_S0 / 5 轮自动复睡）电源键 2.5s 秒醒，亮屏空载 SoC 降至 4.14 W。">
   </picture>
 </p>
 
@@ -32,7 +32,7 @@
 | :--- | :--- | :--- |
 | [acpi/](acpi/) | 11 张生产启用 `.dsl` 源码、[APIC 转换工具](acpi/x2apic_to_lapic.py)与 [实验表](acpi/experimental/) | 全部表强制 `If (_OSI ("Darwin"))` 隔离以保护原厂 Windows 11；用于修复 S0ix 约束、设备电源或 `GPRW` |
 | [config/build_config.py](config/build_config.py) | 声明式 OpenCore `1.0.8` 生成脚本（产出占位于 [config/config.plist](config/config.plist)） | 统一管理 `ACPI.Patch`、`DeviceProperties`、37 项 `Kernel.Add` 与 `boot-args`；PR 改脚本后必须同步导出 `.plist` |
-| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | `ECWK`（`TBEC0001`）GPE `0x6E` EC 唤醒协同驱动 C++ 源码与 [build.sh](kexts/ThinkBookECWake/build.sh) | 睡前排空 `_Q47` 与唤醒源提权；另附机型 Codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) 与 [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) |
+| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | `ECWK`（`TBEC0001`）GPE `0x6E` EC 唤醒协同与 BE200 `ASPM L1` 恢复驱动 C++ 源码与 [build.sh](kexts/ThinkBookECWake/build.sh) | 睡前排空 `_Q47`、唤醒源提权与 BE200 `ASPM L1` 自动恢复；另附机型 Codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) 与 [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) |
 | [patches/](patches/) | 锁定上游 Commit 的补丁栈（见 [upstream.lock.json](patches/upstream.lock.json)） | 涵盖 `i219-v`、`be200`、`voodoo-i2c`（LPSS D3 PM / `INTC105E` / `GXTP5100`）及 `graphics/`（含已转正的 `XeMTL` / `C1` 硬件光标补丁） |
 | [tools/s0ix/](tools/s0ix/) | 只读 S0ix、PMC 阻塞域、唤醒源与纯电池功耗采集脚本 + [脱敏脚本](tools/s0ix/redact.sh) | 用于提交睡眠耗电修复或图形优化 PR 前采集可复核的 A/B 实测对比 |
 | [scripts/verify_repo.py](scripts/verify_repo.py) | 零依赖跨平台门禁脚本，与 [GitHub Actions CI](.github/workflows/ci.yml) 同源运行 | 自动检查配置确定性、Darwin 隔离、双系统红线、补丁完整性、断链与隐私脱敏 |
@@ -47,10 +47,12 @@
 
 | 测试条件 | 实测结果 |
 | :--- | :--- |
-| **插电短睡**<br><sub>满电、保留外设</sub> | 蓝牙与 `ALC257` 声卡全启用后，外置 USB-C 功率计读数降至 **1.60–1.61 W**；CPU 封装 C10 驻留约 **99%**，平台 SLP_S0 驻留 **91.47%–92.74%**。 |
-| **纯电池过夜**<br><sub>连接 USB Hub、U 盘、USB 网卡与接收器</sub> | 在开机默认常驻 `mode=3` 下 **7.35 小时电量 92% → 83%**（约 **1.22%/h**；含强启亮屏共 `7.93 h` 均功 **1.56 W**），期间 5 次 DarkWake 均自主回睡零崩溃。 |
+| **7 小时插电过夜**<br><sub>2026-12-02 现行生产基线</sub> | `01:33 → 08:34`（`7 h 01 min`）净硬件 `SLP_S0` 驻留 **`6 h 56 min 35 s`（`98.90%`）**、`C10: 99%`；期间 **5 轮静默 `DarkWake -> Maintenance Sleep`** 全部自动复睡零误亮屏，次晨单按电源键 **`2.517 s`** 一次亮屏，零崩溃 / 零 `MMIO unreliable`，醒后自动恢复 BE200 `ASPM L1`。 |
+| **插电短睡功耗**<br><sub>满电、保留外设</sub> | 蓝牙与 `ALC257` 声卡全启用后，外置 USB-C 功率计读数降至 **1.60–1.61 W**；CPU 封装 C10 驻留约 **99%**，平台 SLP_S0 驻留 **91.47%–92.74%**。 |
+| **纯电池过夜参考**<br><sub>早期带 USB Hub、U 盘、网卡与接收器</sub> | 在开机默认常驻 `mode=3` 下 **7.35 小时电量 92% → 83%**（约 **1.22%/h**；含醒后亮屏共 `7.93 h` 均功 **1.56 W**），期间 5 次 DarkWake 均自主回睡零崩溃（去外设纯电池续航复测待补）。 |
+| **桌面亮屏空载**<br><sub>31% 亮度、`120 Hz` / `60 Hz`</sub> | 通过 `ThinkBookECWake v1.2.2`（自动恢复 BE200 `PCIe ASPM L1`，消除桌面态 `SPA` 阻塞）+ [0009-xegfx-irqoff-bootarg-and-pm-diag.patch](patches/graphics/0009-xegfx-irqoff-bootarg-and-pm-diag.patch)（`xegfx.irqoff_check=0` 消除 50 Hz 调试唤醒），120 Hz 亮屏 `SoC Package` 由 `5.36–5.42 W` 降至 **`4.14 W`**（优化前拔 Hub 实表 `9.68 W @ 120 Hz` / `9.15 W @ 60 Hz`）。 |
 
-过夜测试沿用早期唤醒配置，结束时需要强制重启。随后在 `SSDT-ECWAKE-ThinkBook.aml`（`ECWK`）+ `ThinkBookECWake v1.2.1`（睡前排空 `_Q47`、醒后 `25 ms` EC 响应等待 + `GPE 0x6E` 有界轮询，识别 `0x33`/`0x34` 电源键码与只读 ECMM 复核）以及 [0007-xegfxaccel-dm-dup-willsleep-guard.patch](patches/graphics/0007-xegfxaccel-dm-dup-willsleep-guard.patch)（拦截 `DarkWake -> Maintenance Sleep` 重复 `WillSleep` 导致的背光亮但纯黑屏）和 [0008-xegfx-darkwake-d3-ioctl-gate.patch](patches/graphics/0008-xegfx-darkwake-d3-ioctl-gate.patch)（`DarkWake` PCI D3 态全量 DRM ioctl/open/close 双层门禁与 `xgGtMin` 保护，消除 `MMIO unreliable` / `GuC reset` 报错）加固下，已通过真实 `Software Sleep -> RTC/Maintenance DarkWake (46 s) -> Maintenance Sleep -> Full Wake` 联合实机验收（`dup_skip=1`、零 `MMIO unreliable`/零 `GuC reset`、零 RTC 误促、全唤醒稳态亮屏）；去外设纯电池整晚复测待执行。
+在 `SSDT-ECWAKE-ThinkBook.aml`（`ECWK`）+ `ThinkBookECWake v1.2.2`（睡前排空 `_Q47`、醒后 `25 ms` EC 响应等待 + `GPE 0x6E` 有界轮询识别 `0x33`/`0x34` 电源键码与只读 ECMM 复核，并于开机 `+45 s` / 睡醒 `+10 s` 自动恢复 BE200 `ASPM L1`）以及 [0007-xegfxaccel-dm-dup-willsleep-guard.patch](patches/graphics/0007-xegfxaccel-dm-dup-willsleep-guard.patch)（拦截 `DarkWake -> Maintenance Sleep` 重复 `WillSleep` 导致的背光亮但纯黑屏）和 [0008-xegfx-darkwake-d3-ioctl-gate.patch](patches/graphics/0008-xegfx-darkwake-d3-ioctl-gate.patch)（`DarkWake` PCI D3 态全量 DRM ioctl/open/close 双层门禁与 `xgGtMin` 保护，消除 `MMIO unreliable` / `GuC reset` 报错）联合加固下，整晚 7 小时过夜验证命中 `dup_skip=5`、`WindowServer` PID 始终保持不变、`debug.xegfx_sleep_mode=3` 未熔断、全程 **0 条** `MMIO unreliable` / `GuC reset` / `Display Pipe` 报错且零新增 `.panic` / `.ips`，长睡唤醒可靠性已完全闭环。
 
 ### 桌面流畅度
 
@@ -77,7 +79,7 @@
 | 硬件 | 已验证的表现 |
 | :--- | :--- |
 | **Arc 140T 核显** | `XeGfx 0.0.44` 与 `XeMTL` 驱动 120 Hz（HBR3 ×4 无压缩）合成；`XeGfxDisplay 0.5-m3d` 实现 `B1` 跨重启亮度记忆；已修复启动期 `idr_preload` 关抢占 Panic。 |
-| **S0ix 睡眠与唤醒** | 开机默认常驻 `mode=3` S0ix 挂起，`C10: 99%`、`91%–93%` `SLP_S0`；`ECWK` + `ThinkBookECWake v1.2.2`（含开机/睡醒自动恢复 BE200 `ASPM L1`，消除桌面态 `SPA` 阻塞）与 `0007`/`0008`/`0009`（`xegfx.irqoff_check=0`）补丁兼顾稳态亮屏恢复与低空载功耗（桌面 `SoC Package` `5.4 W -> 4.14 W`）。 |
+| **S0ix 睡眠与唤醒** | 开机默认常驻 `mode=3` S0ix 挂起，实测 7 小时过夜 `98.90%` `SLP_S0`、`C10: 99%`、5 轮 `DarkWake` 自动复睡、电源键 `2.517 s` 秒醒；`ECWK` + `ThinkBookECWake v1.2.2`（开机/睡醒自动恢复 BE200 `ASPM L1`）与 `0007`/`0008`/`0009`（`xegfx.irqoff_check=0`）兼顾稳态亮屏与桌面低空载（`SoC Package` `5.4 W -> 4.14 W`）。 |
 | **I219-V 有线网卡** | `I219V24-K1Fix v4` 协商千兆链路并归位内建 `en0`（`IOBuiltin=Yes`），睡中协同门控 `GBE` 与 `PSF4`。 |
 | **BE200 无线与蓝牙** | `AirportItlwm-25A354-OUI`（`en2`）+ `-s0ixwifipm` 睡后自动重连；蓝牙 `v2.5.3 + BlueToolFixup v2.7.5` 根治 `bluetoothd` 32s 崩溃且零睡眠阻塞。 |
 | **Goodix 触控板** | `GXTP5100` 使用原生 GPIO 中断并修正单帧跳点，`I2C0` 启用 PCI D3 PM 消除 LPSS 睡眠阻塞且唤醒正常。 |
@@ -100,7 +102,8 @@
 
 ## 后续验证
 
-- [ ] **去外设纯电池长睡与 PMC 压降。** 拔除 USB 外设复测整晚 `mode=3` 电池消耗、DarkWake 次数与次日电源键唤醒，并排查剩余 `11` 项 PMC 阻塞域（欢迎开发者通过 `CONTRIBUTING.md` 认领并提交 PR）。
+- [x] **7 小时整晚睡眠与次日电源键唤醒验收（2026-12-02 已完成）。** 在 `ThinkBookECWake v1.2.2` + `0007`/`0008`/`0009` 生产基线下实测整晚 `98.90%` `SLP_S0`、5 轮 `DarkWake` 自动复睡、次晨 `2.517 s` 电源键一次亮屏且零报错。
+- [ ] **去外设纯电池续航复测与 PMC 压降。** 拔除 USB 外设复测整晚纯电池掉电速率，并排查剩余 `11` 项 PMC 阻塞域（欢迎开发者通过 `CONTRIBUTING.md` 认领并提交 PR）。
 - [x] **上机实测掉帧与硬件光标补丁（2026-12-01 已完成）。** `XeMTLDriver` 描述符加速与 `C1` 120 Hz 硬件光标（含 S0ix 唤醒重应用）已通过单变量实机 A/B 验收与 60 s `mode=3` 睡眠唤醒回归，并转正合入 [patches/graphics/](patches/graphics/)。
 - [ ] **单变量验证可选实验外设。** 实机测试 BayHub SD 冷启动读卡（`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`）与 ELAN 指纹（`RidgeKey 1.1.1`），通过后按源码 PR 规范合入。
 
