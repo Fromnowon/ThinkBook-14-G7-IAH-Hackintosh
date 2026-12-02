@@ -1,0 +1,205 @@
+diff --git a/NVMTLLibraryLoad.m b/NVMTLLibraryLoad.m
+--- a/NVMTLLibraryLoad.m
++++ b/NVMTLLibraryLoad.m
+@@ -145,27 +145,71 @@
+ 
+ static _Atomic unsigned long gAirHit, gAirMiss, gAirStored;
+ 
++static BOOL nvmtl_cache_probe_dir(NSString *d) {
++    if (!d.length) return NO;
++    [[NSFileManager defaultManager] createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
++    char p1[PATH_MAX], p2[PATH_MAX];
++    const char *ds = d.fileSystemRepresentation;
++    if (!ds || snprintf(p1, sizeof p1, "%s/.xemtl-wprobe-%d.tmp", ds, getpid()) >= (int)sizeof p1 ||
++        snprintf(p2, sizeof p2, "%s/.xemtl-wprobe-%d", ds, getpid()) >= (int)sizeof p2)
++        return NO;
++    int fd = open(p1, O_WRONLY | O_CREAT | O_TRUNC, 0600);
++    if (fd < 0) return NO;
++    char z = 0;
++    ssize_t wr = write(fd, &z, 1);
++    close(fd);
++    if (wr != 1) { unlink(p1); return NO; }
++    if (rename(p1, p2) != 0) { unlink(p1); return NO; }
++    unlink(p2);
++    return YES;
++}
++static NSArray<NSString *> *nvmtl_sandbox_cache_fallbacks(NSString *leaf) {
++    NSMutableArray<NSString *> *list = [NSMutableArray new];
++    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
++    const char *home = getenv("HOME");
++    if (bid.length && home && *home) {
++        NSString *e5 = [NSString stringWithFormat:@"%s/Library/Caches/%@/com.apple.e5rt.e5bundlecache/xemtl/%@", home, bid, leaf];
++        [list addObject:e5];
++    }
++    char utd[PATH_MAX];
++    const size_t tn = confstr(_CS_DARWIN_USER_TEMP_DIR, utd, sizeof utd);
++    if (tn > 0 && tn <= sizeof utd) {
++        [list addObject:[[@(utd) stringByAppendingPathComponent:@"TemporaryItems/xemtl"] stringByAppendingPathComponent:leaf]];
++        [list addObject:[[@(utd) stringByAppendingPathComponent:@"xemtl"] stringByAppendingPathComponent:leaf]];
++    }
++    NSString *tmp = NSTemporaryDirectory();
++    if (tmp.length) {
++        [list addObject:[[tmp stringByAppendingPathComponent:@"TemporaryItems/xemtl"] stringByAppendingPathComponent:leaf]];
++        [list addObject:[[tmp stringByAppendingPathComponent:@"xemtl"] stringByAppendingPathComponent:leaf]];
++    }
++    return list;
++}
+ static NSString *nvmtl_aircache_dir(void) {
+     static NSString *dir; static dispatch_once_t once;
+     dispatch_once(&once, ^{
+         const char *e = getenv("XEMTL_AIRCACHE");
+         if (e) { dir = @(e); return; }
+-        if (access(NVMTL_AIRCACHE_DIR, W_OK) == 0) { dir = @NVMTL_AIRCACHE_DIR; return; }
++        if (nvmtl_cache_probe_dir(@NVMTL_AIRCACHE_DIR)) { dir = @NVMTL_AIRCACHE_DIR; return; }
+         NSArray *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+         NSString *base = c.count ? c[0] : NSTemporaryDirectory();
+-        dir = [base stringByAppendingPathComponent:@"xemtl/aircache"];
+-        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+-        if (access(dir.fileSystemRepresentation, W_OK) != 0) {
+-            char ucd[PATH_MAX];
+-            const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
+-            NSString *alt = (n > 0 && n <= sizeof ucd) ? [@(ucd) stringByAppendingPathComponent:@"xemtl/aircache"] : nil;
+-            if (alt) [[NSFileManager defaultManager] createDirectoryAtPath:alt withIntermediateDirectories:YES attributes:nil error:nil];
+-            if (alt && access(alt.fileSystemRepresentation, W_OK) == 0) dir = alt;
+-            else {
+-                dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"xemtl/aircache"];
+-                [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
++        NSString *cand = [base stringByAppendingPathComponent:@"xemtl/aircache"];
++        if (nvmtl_cache_probe_dir(cand)) { dir = cand; return; }
++        char ucd[PATH_MAX];
++        const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
++        if (n > 0 && n <= sizeof ucd) {
++            const char *prog = getprogname();
++            if (prog && *prog) {
++                NSString *own = [[@(ucd) stringByAppendingPathComponent:@(prog)] stringByAppendingPathComponent:@"xemtl/aircache"];
++                if (nvmtl_cache_probe_dir(own)) { dir = own; return; }
+             }
++            NSString *alt = [@(ucd) stringByAppendingPathComponent:@"xemtl/aircache"];
++            if (nvmtl_cache_probe_dir(alt)) { dir = alt; return; }
+         }
++        for (NSString *fb in nvmtl_sandbox_cache_fallbacks(@"aircache")) {
++            if (nvmtl_cache_probe_dir(fb)) { dir = fb; return; }
++        }
++        dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"xemtl/aircache"];
++        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+     });
+     return dir;
+ }
+@@ -348,11 +392,20 @@
+         NSString *own = nil;
+         { char ucd[PATH_MAX]; const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
+           if (n > 0 && n <= sizeof ucd) own = [[@(ucd) stringByAppendingPathComponent:@(getprogname())] stringByAppendingPathComponent:@"xemtl/spvcache"]; }
+-        if (nvmtl_dir_writable(beside)) dir = beside;
+-        else if (nvmtl_dir_writable(own)) { dir = own; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, own.UTF8String); }
++        if (nvmtl_cache_probe_dir(beside)) dir = beside;
++        else if (nvmtl_cache_probe_dir(own)) { dir = own; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, own.UTF8String); }
+         // </wtl>
+-        else if (nvmtl_dir_writable(tmp)) { dir = tmp; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, tmp.UTF8String); }
+-        else nvlog("spvcache: no writable folder in this process (%s, %s) - translated shaders are not cached", beside.UTF8String, tmp.UTF8String);
++        else if (nvmtl_cache_probe_dir(tmp)) { dir = tmp; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, tmp.UTF8String); }
++        else {
++            for (NSString *fb in nvmtl_sandbox_cache_fallbacks(@"spvcache")) {
++                if (nvmtl_cache_probe_dir(fb)) {
++                    dir = fb;
++                    nvlog("spvcache: sandbox fallback -> %s", fb.UTF8String);
++                    break;
++                }
++            }
++            if (!dir) nvlog("spvcache: no writable folder in this process (%s, %s) - translated shaders are not cached", beside.UTF8String, tmp.UTF8String);
++        }
+     });
+     return dir;
+ }
+@@ -901,7 +954,8 @@
+             }
+             spvData = [NSData dataWithBytes:spv length:spvn];
+             { NSError *werr = nil;
+-              if (spvp && [spvData writeToFile:spvp options:NSDataWritingAtomic error:&werr]) {
++              NSString *spvTmp = spvp ? [spvp stringByAppendingFormat:@".tmp.%d", getpid()] : nil;
++              if (spvp && [spvData writeToFile:spvTmp options:0 error:&werr] && rename(spvTmp.fileSystemRepresentation, spvp.fileSystemRepresentation) == 0) {
+                   gSpvStored++;
+                   atomic_fetch_add_explicit(&gSpvAdded, (unsigned long long)spvData.length, memory_order_relaxed);
+               } else if (spvp) {
+diff --git a/nvmtl_vk.c b/nvmtl_vk.c
+--- a/nvmtl_vk.c
++++ b/nvmtl_vk.c
+@@ -736,13 +736,24 @@
+     }
+     if (!getenv("MESA_SHADER_CACHE_DIR") && !getenv("XDG_CACHE_HOME") && !getenv("XEMTL_NO_MESA_CACHE_DIR")) {
+         const char *home = getenv("HOME");
+-        if (!home || access(home, W_OK) != 0) {
+-            char ucd[PATH_MAX], p1[PATH_MAX], p2[PATH_MAX], dir[PATH_MAX], probe[PATH_MAX];
++        int home_ok = 0;
++        if (home && *home) {
++            char hcache[PATH_MAX], hprobe[PATH_MAX];
++            if (snprintf(hcache, sizeof hcache, "%s/.cache", home) < (int)sizeof hcache) {
++                mkdir(hcache, 0700);
++                if (snprintf(hprobe, sizeof hprobe, "%s/.xemtl-mprobe-%d", hcache, getpid()) < (int)sizeof hprobe) {
++                    int fd = open(hprobe, O_WRONLY | O_CREAT | O_TRUNC, 0600);
++                    if (fd >= 0) { close(fd); unlink(hprobe); home_ok = 1; }
++                }
++            }
++        }
++        if (!home_ok) {
++            char ucd[PATH_MAX], utd[PATH_MAX], p1[PATH_MAX], p2[PATH_MAX], dir[PATH_MAX], probe[PATH_MAX];
+             dir[0] = '\0';
++            const char *prog = getprogname();
++            int set_ok = 0;
+             const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
+             if (n > 0 && n <= sizeof ucd) {
+-                const char *prog = getprogname();
+-                int set_ok = 0;
+                 if (prog && *prog) {
+                     if (snprintf(p1, sizeof p1, "%s%s", ucd, prog) < (int)sizeof p1 &&
+                         snprintf(p2, sizeof p2, "%s%s/xemtl", ucd, prog) < (int)sizeof p2 &&
+@@ -763,12 +774,45 @@
+                         if (fd >= 0) { close(fd); unlink(probe); set_ok = 1; }
+                     }
+                 }
+-                if (set_ok) {
+-                    setenv("MESA_SHADER_CACHE_DIR", dir, 1);
+-                    nvlog("vk: %s has no writable HOME (%s) - Mesa shader disk cache at %s", prog ?: "?", home ?: "unset", dir);
+-                } else {
+-                    nvlog("vk: %s: no writable Mesa cache dir (%s) - shader backend recompiles every start", prog ?: "?", dir);
++            }
++            if (!set_ok && home && *home) {
++                CFBundleRef mb = CFBundleGetMainBundle();
++                CFStringRef bid = mb ? CFBundleGetIdentifier(mb) : NULL;
++                char bbuf[256];
++                if (bid && CFStringGetCString(bid, bbuf, sizeof bbuf, kCFStringEncodingUTF8) && bbuf[0]) {
++                    if (snprintf(p1, sizeof p1, "%s/Library/Caches/%s/com.apple.e5rt.e5bundlecache", home, bbuf) < (int)sizeof p1 &&
++                        snprintf(p2, sizeof p2, "%s/xemtl", p1) < (int)sizeof p2 &&
++                        snprintf(dir, sizeof dir, "%s/mesa-cache", p2) < (int)sizeof dir) {
++                        mkdir(p1, 0700);
++                        mkdir(p2, 0700);
++                        mkdir(dir, 0700);
++                        if (snprintf(probe, sizeof probe, "%s/.probe-%d", dir, getpid()) < (int)sizeof probe) {
++                            int fd = open(probe, O_WRONLY | O_CREAT | O_TRUNC, 0600);
++                            if (fd >= 0) { close(fd); unlink(probe); set_ok = 1; }
++                        }
++                    }
+                 }
++            }
++            if (!set_ok) {
++                const size_t tn = confstr(_CS_DARWIN_USER_TEMP_DIR, utd, sizeof utd);
++                if (tn > 0 && tn <= sizeof utd &&
++                    snprintf(p1, sizeof p1, "%sTemporaryItems", utd) < (int)sizeof p1 &&
++                    snprintf(p2, sizeof p2, "%s/xemtl", p1) < (int)sizeof p2 &&
++                    snprintf(dir, sizeof dir, "%s/mesa-cache", p2) < (int)sizeof dir) {
++                    mkdir(p1, 0700);
++                    mkdir(p2, 0700);
++                    mkdir(dir, 0700);
++                    if (snprintf(probe, sizeof probe, "%s/.probe-%d", dir, getpid()) < (int)sizeof probe) {
++                        int fd = open(probe, O_WRONLY | O_CREAT | O_TRUNC, 0600);
++                        if (fd >= 0) { close(fd); unlink(probe); set_ok = 1; }
++                    }
++                }
++            }
++            if (set_ok) {
++                setenv("MESA_SHADER_CACHE_DIR", dir, 1);
++                nvlog("vk: %s has no writable HOME (%s) - Mesa shader disk cache at %s", prog ?: "?", home ?: "unset", dir);
++            } else {
++                nvlog("vk: %s: no writable Mesa cache dir (%s) - shader backend recompiles every start", prog ?: "?", dir);
+             }
+         }
+     }

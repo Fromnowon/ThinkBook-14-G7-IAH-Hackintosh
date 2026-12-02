@@ -150,6 +150,10 @@
         {
           "file": "patches/graphics/0016-xemtl-sandbox-xdg-runtime-dir.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0017-xemtl-sandbox-shader-cache.patch",
+          "status": "production"
         }
       ]
     }
