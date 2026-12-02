@@ -12,6 +12,7 @@
 | [kexts/](kexts/) | 机型专属 Codeless Kext（`ThinkBookI2CArrowLakeH.kext`、`UTBMap.kext`） | 修正 I2C/USB 端口属性映射 |
 | [patches/](patches/) | 锁定在 [upstream.lock.json](patches/upstream.lock.json) 的分类驱动补丁栈 | `i219-v` / `be200` / `voodoo-i2c` / `graphics` 补丁增量修复与候选补丁转正 |
 | [tools/s0ix/](tools/s0ix/) | 只读 S0ix / PMC 阻塞域 / 唤醒 / 纯电池掉电测量脚本 | 完善日志分析、阻塞 IP 解码与隐私脱敏逻辑 |
+| [tools/fingerprint/RidgeKeyHUD/](tools/fingerprint/RidgeKeyHUD/) | 原生 Cocoa 全局置顶指纹提示悬浮窗（配套 RidgeKey） | 优化非抢焦点提示交互、锁屏/管理员授权状态机与视觉主题 |
 | [scripts/verify_repo.py](scripts/verify_repo.py) | 本地与 CI 自动运行的统一结构/红线/链接/脱敏门禁脚本 | — |
 
 ---

@@ -5,22 +5,22 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.en.svg">
-    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest 2026-12-02: 7h overnight S0ix (98.9% SLP_S0, 5 auto-resleeps) woke in 2.5s via power button; idle SoC Package cut to 4.14 W.">
+    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest 2026-12-02: USB-free NVMe dual-boot (factory Win11 untouched), ELAN fingerprint unlock + RidgeKeyHUD verified, 7h overnight S0ix 98.9% waking in 2.5s, plus dynamic PSR1 & CPUFriend power savings.">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
-    <img src="assets/compatibility-snake.svg" width="100%" alt="Daily usability matrix: 100-cell register pixel snake — 90% PASS, 7% WARN, 3% TODO.">
+    <img src="assets/compatibility-snake.svg" width="100%" alt="Daily usability matrix: 100-cell register pixel snake — 91% PASS, 7% WARN, 2% TODO.">
   </picture>
 </p>
 
 | Daily usability | Feature breakdown |
 | --- | --- |
-| 🟩 **90% Usable** | **Display & input**: Arc 140T drives the 3072 × 1920 @ 120 Hz panel with `B1` cross-reboot backlight persistence, `C1` 120 Hz hardware cursor (`1373 us` zero-timeout enable) & `XeMTL` descriptor snapshot acceleration (`-77%–81%` writes); Goodix `GXTP5100` (GPIO interrupts, anti-jump fix & `I2C0` LPSS D3 PM wake), internal keyboard, brightness keys & battery work.<br>**Network & audio**: I219-V v4 GbE (`en0`, `IOBuiltin=Yes`), BE200 Wi-Fi 7 (`en2` association & D3hot reconnect) + Bluetooth `v2.5.3`, `ALC257` (`SimpleHDA + AppleALC`), `UTBMap` (XHCI 11 + TXHC 2).<br>**Boot & sleep**: External USB OpenCore 1.0.8 defaults to Tahoe in `3s` while preserving factory Windows 11; boots with persistent `mode=3` S0ix suspend, and `ECWK + ThinkBookECWake v1.2.2` (with automatic BE200 `PCIe ASPM L1` restoration) and patches `0007`/`0008`/`0009` deliver reliable power-button, lid, and post-`DarkWake` maintenance-sleep desktop resume while lowering idle `SoC Package` power to `4.14 W`. |
+| 🟩 **91% Usable** | **Display & input**: Arc 140T drives the 3072 × 1920 @ 120 Hz panel with `B1` cross-reboot backlight persistence, `C1` 120 Hz hardware cursor (`1373 us` zero-timeout enable), lossless dynamic PSR1 / `DMC DC5` power gating & `XeMTL` descriptor/Stage Manager/App Sandbox acceleration; Goodix `GXTP5100` (GPIO interrupts, anti-jump fix & `I2C0` LPSS D3 PM wake), internal keyboard, brightness keys & battery work.<br>**Fingerprint & HUD**: ELAN `04F3:0C8C` (`XHCI.HS05`) works out of the box via `RidgeKey 1.1.1` (`libfprint elanmoc`, leaving Windows Hello prints intact) across **lock-screen unlock, 14 macOS admin dialogs, and terminal `sudo`**, paired with our zero-polling always-on-top [RidgeKeyHUD](tools/fingerprint/RidgeKeyHUD/) (zero kernel/EFI changes, zero sleep assertions).<br>**Network & audio**: I219-V v4 GbE (`en0`, `IOBuiltin=Yes`), BE200 Wi-Fi 7 (`en2` association & D3hot reconnect) + Bluetooth `v2.5.3`, `ALC257` (`SimpleHDA + AppleALC`), `UTBMap` (XHCI 11 + TXHC 2).<br>**Boot & sleep**: OpenCore 1.0.8 migrated to **internal NVMe ESP (`\EFI\OC\` + dedicated UEFI `OpenCore` boot entry)** for USB-free 3s dual-boot while leaving factory `\EFI\Microsoft\` and `\EFI\Boot\bootx64.efi` completely untouched (rescue USB remains #1 in `BootOrder`); boots with persistent `mode=3` S0ix suspend, achieving 7h overnight `98.9%` `SLP_S0` with `2.5s` power-button wake (`ECWK + ThinkBookECWake v1.2.2` + `0007`/`0008`/`0009`) and significant idle/active power savings (`PSR1+DC5` + `CPUFriend 1.3.0`). |
 | 🟥 **7% Known issues** | **Heavy backdrop blur**: Active focus still drives 45-Pass `Liquid Glass` GPU blur (~`60 fps` under sustained overlapping Dock sweeps, while `XeMTL` + `C1` hardware cursor already decoupled 120 Hz pointer motion and lifted focused Dock flips from `48.65` to `60.43 fps`; unfocusing restores `80–90+ fps`).<br>**Standby drain**: Early overnight run with a USB hub averaged `~1.22%/h`; `11` PMC gating blockers remain to be trimmed. |
-| 🟨 **3% Unverified** | **Experimental I/O**: ELAN userspace fingerprint unlock (`RidgeKey 1.1.1`) and BayHub SD cold-boot card read.<br>**Overnight retest**: Peripheral-free overnight battery/wake retest after wake fixes. |
+| 🟨 **2% Unverified** | **Experimental I/O**: BayHub SD cold-boot card read (`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`).<br>**Overnight retest**: Peripheral-free overnight battery/wake retest after wake fixes. |
 
 <p align="center"><sub><a href="#source-tree-and-contributing">Source &amp; PRs</a>　·　<a href="#hardware-records">Hardware records</a>　·　<a href="#next-steps">Next steps</a></sub></p>
 
@@ -31,17 +31,18 @@ This repository is maintained as an auditable **source-and-patch tree for develo
 | Path / Entrypoint | Role | PR Scope |
 | :--- | :--- | :--- |
 | [acpi/](acpi/) | 11 production `.dsl` sources, [APIC converter](acpi/x2apic_to_lapic.py) & [experimental tables](acpi/experimental/) | Every table enforces `If (_OSI ("Darwin"))` to protect factory Windows 11; targets S0ix constraints, power gating & `GPRW` wake blocking |
-| [config/build_config.py](config/build_config.py) | Declarative OpenCore `1.0.8` generator emitting sanitized [config/config.plist](config/config.plist) | Manages `ACPI.Patch`, `DeviceProperties`, all 37 `Kernel.Add` entries & `boot-args`; run after edits to keep `.plist` in sync |
-| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | Full C++ source & portable [build.sh](kexts/ThinkBookECWake/build.sh) for `ECWK` (`TBEC0001`, GPE `0x6E`) & BE200 `ASPM L1` restore, plus codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist) & [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) | Tunes pre-sleep `_Q47` draining, wake promotion (`PowerButton` / `LidOpen` / `Keyboard`), BE200 `ASPM L1` auto-restore & board device maps |
-| [patches/](patches/) | Pinned upstream patch stacks (see [upstream.lock.json](patches/upstream.lock.json)) | Covers `i219-v`, `be200`, `voodoo-i2c` (LPSS D3 PM / `INTC105E` / `GXTP5100`) and `graphics/` (incl. graduated `XeMTL` / `C1` cursor patches) |
+| [config/build_config.py](config/build_config.py) | Declarative OpenCore `1.0.8` generator emitting sanitized [config/config.plist](config/config.plist) | Manages `ACPI.Patch`, `DeviceProperties`, all 39 `Kernel.Add` entries & `boot-args`; run after edits to keep `.plist` in sync |
+| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | Full C++ source & portable [build.sh](kexts/ThinkBookECWake/build.sh) for `ECWK` (`TBEC0001`, GPE `0x6E`) & BE200 `ASPM L1` restore, plus codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist), [UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) & [CPUFriendDataProvider.kext](kexts/CPUFriendDataProvider.kext/Contents/Info.plist) | Tunes pre-sleep `_Q47` draining, wake promotion (`PowerButton` / `LidOpen` / `Keyboard`), BE200 `ASPM L1` auto-restore & board device/power vectors |
+| [patches/](patches/) | Pinned upstream patch stacks (see [upstream.lock.json](patches/upstream.lock.json)) | Covers `i219-v`, `be200`, `voodoo-i2c` (LPSS D3 PM / `INTC105E` / `GXTP5100`) and `graphics/` (incl. graduated `XeMTL` / `C1` cursor / Sandbox `XGDR` / dynamic PSR1+DC5 patches) |
 | [tools/s0ix/](tools/s0ix/) | Read-only S0ix, PMC blocker, wake & battery drain scripts + [redact.sh](tools/s0ix/redact.sh) | Collects verifiable before/after A/B metrics when submitting sleep-drain or wake-fix PRs |
+| [tools/fingerprint/RidgeKeyHUD/](tools/fingerprint/RidgeKeyHUD/) | Native Cocoa (Objective-C) always-on-top fingerprint prompt HUD for `RidgeKey` | `kqueue` event-driven (`0%` idle CPU, zero sleep assertions), floats above full-screen Spaces without stealing keyboard focus |
 | [scripts/verify_repo.py](scripts/verify_repo.py) | Cross-platform repository gate (mirrors [GitHub Actions CI](.github/workflows/ci.yml)) | Validates deterministic config generation, Darwin isolation, dual-boot quirks, lockfiles, local links & privacy |
 
-> Read [**CONTRIBUTING.md**](CONTRIBUTING.md) before opening a PR (priority engineering tracks: **trimming the 11 remaining PMC S0ix blockers**, **further 45-Pass `Liquid Glass` compositing optimizations**, **BayHub SD / `RidgeKey` fingerprint**).
+> Read [**CONTRIBUTING.md**](CONTRIBUTING.md) before opening a PR (priority engineering tracks: **trimming the 11 remaining PMC S0ix blockers**, **further 45-Pass `Liquid Glass` compositing optimizations**, **BayHub SD cold-boot card reads**).
 
 ## Hardware records
 
-Tested baseline: `21TK`, BIOS `R6CN24WW`, Tahoe `25A354`, Tianma `TMA2061` internal eDP panel, `MacBookPro16,2` platform identity. OpenCore `1.0.8` defaults to Tahoe in `3s` from external USB (factory Windows 11 on the internal NVMe is untouched); the production EFI layout has been converged to a zero-orphan `107`-file / `32.56 MiB` tree (`12` Darwin-isolated ACPI tables, `29` enabled kexts).
+Tested baseline: `21TK`, BIOS `R6CN24WW`, Tahoe `25A354`, Tianma `TMA2061` internal eDP panel, `MacBookPro16,2` platform identity. The production OpenCore `1.0.8` layout is a zero-orphan `110`-file / `32.64 MiB` tree (`12` Darwin-isolated ACPI tables, `31` enabled out of `39` `Kernel.Add` entries) deployed to the **internal NVMe ESP** in a strictly non-destructive layout: only `\EFI\OC\` (`109` files / `32.62 MiB`, `219 MiB` free) is added alongside a dedicated UEFI firmware entry (`OpenCore -> \EFI\OC\OpenCore.efi`), leaving factory `\EFI\Microsoft\`, `\EFI\Boot\bootx64.efi`, and `Windows Boot Manager` completely untouched. `BootOrder` is kept as **`EFI USB Device` → `OpenCore` → `Windows Boot Manager`** (USB-free 3s default boot to Tahoe, `F12` direct native Windows 11 bypass, and automatic first-priority rescue boot whenever the untouched baseline USB drive is reinserted).
 
 ### Sleep and standby
 
@@ -77,23 +78,24 @@ System Settings stayed in front with fixed window coordinates and an identical c
 </details>
 
 <details>
-<summary>View eight hardware components and platform boundaries</summary>
+<summary>View nine hardware components and platform boundaries</summary>
 
 | Hardware | Verified behavior |
 | :--- | :--- |
-| **Arc 140T graphics** | `XeGfx 0.0.44` and `XeMTL` drive 120 Hz (uncompressed HBR3 ×4); `XeGfxDisplay 0.5-m3d` provides `B1` backlight persistence; boot-time `idr_preload` preemption panic fixed. |
-| **S0ix sleep & wake** | Persistent `mode=3` S0ix suspend at boot (`7 h` overnight: `98.90%` `SLP_S0`, `C10: 99%`, 5 `DarkWake` auto-resleeps, `2.517 s` button wake); `ECWK` + `ThinkBookECWake v1.2.2` (BE200 `ASPM L1` restore) and `0007`/`0008`/`0009` (`xegfx.irqoff_check=0`) cut idle `SoC Package` power (`5.4 W -> 4.14 W`). |
+| **Arc 140T graphics** | `XeGfx 0.0.44` and `XeMTL` drive 120 Hz (uncompressed HBR3 ×4); `XeGfxDisplay 0.5-m3d` provides `B1` backlight persistence; dynamic PSR1 + `DMC DC5` and App Sandbox GPU acceleration are graduated. |
+| **S0ix sleep & wake** | Persistent `mode=3` S0ix suspend at boot (`7 h` overnight: `98.90%` `SLP_S0`, `C10: 99%`, 5 `DarkWake` auto-resleeps, `2.517 s` button wake); `ECWK` + `ThinkBookECWake v1.2.2` (BE200 `ASPM L1` restore) and `0007`/`0008`/`0009` (`xegfx.irqoff_check=0`). |
 | **I219-V Ethernet** | `I219V24-K1Fix v4` negotiates 1GbE on built-in `en0` (`IOBuiltin=Yes`) and gates `GBE` + `PSF4` during sleep. |
 | **BE200 Wi-Fi & Bluetooth** | `AirportItlwm-25A354-OUI` (`en2`) + `-s0ixwifipm` reconnects after wake; Bluetooth `v2.5.3 + BlueToolFixup v2.7.5` stops `bluetoothd` 32s crash loops with zero sleep blockers. |
 | **Goodix trackpad** | `GXTP5100` uses native GPIO interrupts with single-frame jump correction; `I2C0` enables PCI D3 PM to clear LPSS gating and wake cleanly. |
 | **Realtek audio** | `ALC257` runs via `SimpleHDA 1.0.2 + AppleALC 1.9.8` (`layout-id=18`), working I/O and saving ~`0.44 W` in S0ix sleep. |
-| **Input, USB & identity** | `VoodooPS2Keyboard` + `BrightnessKeys` + `ReYogaSMC`, `UTBMap` (XHCI 11 + TXHC 2), battery, RGB camera and `MacBookPro16,2` identity all operate normally. |
-| **Platform boundaries** | Firmware lacks native S3 and S4 hibernation; NPU (`VPU0`), `ISHD` sensor hub, IR camera and Intel SST DMIC array remain unsupported. |
+| **ELAN fingerprint** | `04F3:0C8C` (`XHCI.HS05`, `FW 24`, `79×79`) verified via `RidgeKey 1.1.1` across lock-screen unlock, 14 system admin dialogs, and `sudo` without touching Windows Hello prints; paired with [RidgeKeyHUD](tools/fingerprint/RidgeKeyHUD/) (zero-polling, zero sleep assertions). |
+| **Input, USB & identity** | `VoodooPS2Keyboard` + `BrightnessKeys` + `ReYogaSMC`, `CPUFriend 1.3.0`, `UTBMap` (XHCI 11 + TXHC 2), battery, RGB camera and `MacBookPro16,2` identity all operate normally. |
+| **Platform boundaries** | Firmware lacks native S3 and S4 hibernation; NPU (`VPU0`), `ISHD` sensor hub, IR camera and Intel SST DMIC array remain unsupported; native Apple SEP Touch ID (Apple Pay / Safari autofill) cannot be emulated. |
 
 <details>
 <summary>Expand device IDs and 120 Hz pixel-clock notes</summary>
 
-Arrow Lake-H PCI IDs: Arc 140T `8086:7D51`, I219-V `8086:57A1`, BE200 `8086:272B`, `I2C0` `8086:7778`, Audio `8086:7728` / `10EC:0257`.
+Arrow Lake-H PCI IDs: Arc 140T `8086:7D51`, I219-V `8086:57A1`, BE200 `8086:272B`, `I2C0` `8086:7778`, Audio `8086:7728` / `10EC:0257`, ELAN Fingerprint `04F3:0C8C` (`XHCI.HS05`).
 
 When the Tianma panel switched to 120 Hz, the actual hardware pixel clock differed from the requested value by just **1 kHz**. The unpatched check demanded exact equality and falsely rejected a successfully applied mode.
 
@@ -101,20 +103,22 @@ When the Tianma panel switched to 120 Hz, the actual hardware pixel clock differ
 
 </details>
 
-<sub><a href="patches/README.md">Patch stacks</a> · <a href="evidence/display-120hz.txt">120 Hz modeset log</a> · <a href="patches/graphics/0001-120hz-clock.patch">Clock patch</a> · <a href="patches/graphics/0002-xegfxdisplay-b1-persist.patch">B1 backlight patch</a> · <a href="licenses/">Licenses</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Hardware discussion</a></sub>
+<sub><a href="patches/README.md">Patch stacks</a> · <a href="evidence/display-120hz.txt">120 Hz modeset log</a> · <a href="patches/graphics/0001-120hz-clock.patch">Clock patch</a> · <a href="patches/graphics/0002-xegfxdisplay-b1-persist.patch">B1 backlight patch</a> · <a href="tools/fingerprint/RidgeKeyHUD/">RidgeKeyHUD source</a> · <a href="licenses/">Licenses</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Hardware discussion</a></sub>
 
 ## Next steps
 
 - [x] **7-hour overnight S0ix & next-morning wake validation (done 2026-12-02).** Validated `98.90%` net `SLP_S0` residency, 5 silent `DarkWake -> Maintenance Sleep` cycles, `2.517 s` power-button resume, and zero MMIO/GuC/crash errors on `ThinkBookECWake v1.2.2` + `0007`/`0008`/`0009`.
-- [ ] **Peripheral-free battery drain retest & PMC trimming.** Repeat overnight battery-only drain measurement with USB peripherals detached and trim the remaining `11` PMC blockers (PRs welcome per [CONTRIBUTING.md](CONTRIBUTING.md)).
+- [x] **USB-free internal NVMe ESP migration (done 2026-12-02).** Deployed `\EFI\OC\` + dedicated UEFI `OpenCore` boot entry on internal ESP with zero changes to factory Windows 11 and rescue USB retained as priority #1; verified USB-free reboot into Tahoe.
+- [x] **ELAN `04F3:0C8C` fingerprint unlock & always-on-top HUD (done 2026-12-02).** Verified `RidgeKey 1.1.1` across lock-screen unlock, 14 admin dialogs, and `sudo` (preserving Windows Hello prints) alongside our zero-polling [RidgeKeyHUD](tools/fingerprint/RidgeKeyHUD/).
 - [x] **On-device test of frame-pacing & HW cursor patches (done 2026-12-01).** Validated `XeMTLDriver` descriptor acceleration and the `C1` 120 Hz hardware cursor (with S0ix wake reapply) via single-variable A/B testing and a 60 s `mode=3` sleep/wake regression; graduated to [patches/graphics/](patches/graphics/).
-- [ ] **Validate optional experimental I/O.** Test BayHub SD cold-boot reads (`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`) and ELAN fingerprint unlock (`RidgeKey 1.1.1`) individually via clean patch PRs.
+- [ ] **Peripheral-free battery drain retest & PMC trimming.** Repeat overnight battery-only drain measurement with USB peripherals detached and trim the remaining `11` PMC blockers (PRs welcome per [CONTRIBUTING.md](CONTRIBUTING.md)).
+- [ ] **Validate BayHub SD card reader.** Test BayHub SD cold-boot reads (`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`) and S0ix impact individually via clean patch PRs.
 
 ## Upstream projects
 
 | Area | Projects and contributions |
 | :--- | :--- |
 | Graphics | XeGfx driver, display and rendering patches, and framebuffer/Metal bring-up from another ThinkBook. [WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07's ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) |
-| Boot and sleep | [OpenCorePkg](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) |
+| Boot and sleep | [OpenCorePkg](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) · [CPUFriend](https://github.com/acidanthera/CPUFriend) |
 | Networking | [IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) |
-| Input and audio | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC) |
+| Input, fingerprint & audio | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC) |
