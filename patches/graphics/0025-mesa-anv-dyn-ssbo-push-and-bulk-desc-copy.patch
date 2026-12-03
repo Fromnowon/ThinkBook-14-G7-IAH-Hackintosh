@@ -120,3 +120,56 @@
        for (uint32_t j = 0; j < copy->descriptorCount; j++) {
           struct anv_descriptor *src_desc =
              &src->descriptors[src_layout->descriptor_index +
+--- a/src/intel/vulkan/anv_allocator.c
++++ b/src/intel/vulkan/anv_allocator.c
+@@ -1747,8 +1747,9 @@
+       .alloc_flags = alloc_flags,
+    };
+ 
+-   if ((alloc_flags & ANV_BO_ALLOC_MAPPED) &&
+-       ((alloc_flags & ANV_BO_ALLOC_SLAB_PARENT) == 0)) {
++   /* Allow slab parents with ANV_BO_ALLOC_MAPPED to be mapped once up-front
++    * so all child slab BOs reuse parent->map with zero per-BO mmap/munmap ioctls. */
++   if (alloc_flags & ANV_BO_ALLOC_MAPPED) {
+       VkResult result = anv_device_map_bo(device, &new_bo, 0, size,
+                                           NULL, &new_bo.map);
+       if (unlikely(result != VK_SUCCESS)) {
+@@ -1843,6 +1844,15 @@
+       if (placed_addr)
+          return map_placed_addr_slab(device, bo, offset, size, placed_addr, map_out);
+ 
++      /* Reuse parent slab mapping directly to avoid per-sub-BO kernel mmap ioctls */
++      if (real->map != NULL) {
++         const uint64_t slab_off = (bo->offset - real->offset) + offset;
++         assert(slab_off + size <= real->size);
++         if (map_out)
++            *map_out = (uint8_t *)real->map + slab_off;
++         return VK_SUCCESS;
++      }
++
+       offset += (bo->offset - real->offset);
+ 
+       const uint64_t page_size = device->physical->page_size;
+@@ -1886,6 +1896,11 @@
+ 
+    struct anv_bo *real = anv_bo_get_real(bo);
+    if (real != bo) {
++      if (real->map != NULL && !replace &&
++          (uintptr_t)map >= (uintptr_t)real->map &&
++          (uintptr_t)map < (uintptr_t)real->map + real->size) {
++         return VK_SUCCESS;
++      }
+       const uint64_t page_size = device->physical->page_size;
+       uint64_t slab_offset = bo->offset - real->offset;
+ 
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -5016,7 +5016,7 @@
+    uint32_t                                     internal_compute_command;
+ };
+ 
+-#define ANV_MIN_CMD_BUFFER_BATCH_SIZE 8192
++#define ANV_MIN_CMD_BUFFER_BATCH_SIZE 65536
+ #define ANV_MAX_CMD_BUFFER_BATCH_SIZE (16 * 1024 * 1024)
+ 
+ enum anv_cmd_buffer_exec_mode {
