@@ -178,6 +178,14 @@
         {
           "file": "patches/graphics/0023-xemtl-shared-cache-hc-lru-xgdr-and-async-surf-flush.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0024-xemtl-resset-hash-dyn-ssbo-and-fast-cache.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0025-mesa-anv-dyn-ssbo-push-and-bulk-desc-copy.patch",
+          "status": "production"
         }
       ]
     }
