@@ -1,0 +1,16 @@
+--- a/accel/nvrm-accel.cpp
++++ b/accel/nvrm-accel.cpp
+@@ -603,9 +603,10 @@
+             return kIOReturnSuccess;
+         }
+         if (sel == 11) {
+-            char nm[32] = { 0 };
+-            proc_selfname(nm, sizeof nm);
+-            if (strcmp(nm, "WindowServer")) return kIOReturnNotPermitted;
++            // Allow any client process to obtain a task-scoped surface ticket for its own IOSurfaces
++            // (nvXeSurfTicket enforces lookupSurface(id, current_task()) and binds the ticket to current_task()).
++            // Avoids falling back to IOMemoryDescriptor::withAddressRange() on IOSurface mappings, which
++            // leaks 100% of IOSurface backing pages into Owned physical footprint (unmapped) on macOS 26.
+             if (a->scalarInputCount != 1 || a->scalarOutputCount != 2) return kIOReturnBadArgument;
+             return nvXeSurfTicket((unsigned int)a->scalarInput[0], &a->scalarOutput[0], &a->scalarOutput[1]);
+         }

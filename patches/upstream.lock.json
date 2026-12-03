@@ -162,6 +162,22 @@
         {
           "file": "patches/graphics/0019-xkpi-dyn-psr1-ondemand-vblank.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0020-xegfx-mem-vmpool-and-surfsync-sysctl.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0021-xkpi-iosurface-implicit-gpu-fence.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0022-xegfxaccel-client-iosurface-ticket.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0023-xemtl-shared-cache-hc-lru-xgdr-and-async-surf-flush.patch",
+          "status": "production"
         }
       ]
     }
