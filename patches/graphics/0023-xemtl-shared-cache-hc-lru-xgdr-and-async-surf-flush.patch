@@ -436,21 +436,23 @@
  void nvmtl_vk_cmd_xres_complete(nvk_cmdbuf *c)
  {
      if (c && c->cb && nvmtl_xres_on()) p_anv_xres_excl((VkCommandBuffer)c->cb);
-@@ -7704,14 +7733,26 @@
+@@ -7704,14 +7733,24 @@
  // that surface -- and so its ID -- alive, so the ID cannot name another surface while it is cached.  The GPU reaches
  // the pages through the import; the import's CPU view is the retained ref's mapping, which lives as long as the entry.
  #include <IOSurface/IOSurfaceRef.h>
 -#define NVMTL_HC_SLOTS 96
-+#define NVMTL_HC_SLOTS 128
- // <wtl> §37.18: idle imports are kept 30 s (2 GiB at most), not 2 s (768 MiB): with imports by surface an import costs
- // only its wiring to keep, but a new one is a new GEM object bound page by page again -- genie re-imported ~7
- // surfaces a second (13 GB of pages a minute), the same IDs coming back after their 2 s, and binding them became
- // most of the execbuffer time (data/genie10-surfimp-20261103)
+-// <wtl> §37.18: idle imports are kept 30 s (2 GiB at most), not 2 s (768 MiB): with imports by surface an import costs
+-// only its wiring to keep, but a new one is a new GEM object bound page by page again -- genie re-imported ~7
+-// surfaces a second (13 GB of pages a minute), the same IDs coming back after their 2 s, and binding them became
+-// most of the execbuffer time (data/genie10-surfimp-20261103)
 -#define NVMTL_HC_IDLE_NS 30000000000ull
 -#define NVMTL_HC_IDLE_BYTES (2048ull << 20)
 -#define NVMTL_HC_GONE 8
-+#define NVMTL_HC_WS_IDLE_NS 5000000000ull
-+#define NVMTL_HC_WS_IDLE_BYTES (512ull << 20)
++#define NVMTL_HC_SLOTS 512
++// <wtl> §37.18: Stage Manager + multi-window desktops keep ~290+ live IOSurfaces in WindowServer simultaneously;
++// 512 slots prevent active-set overflow (previously 128 slots caused 98% uncached thrashing & 300+ imports/sec).
++#define NVMTL_HC_WS_IDLE_NS 15000000000ull
++#define NVMTL_HC_WS_IDLE_BYTES (1024ull << 20)
 +#define NVMTL_HC_APP_IDLE_NS 2000000000ull
 +#define NVMTL_HC_APP_IDLE_BYTES (192ull << 20)
 +#define NVMTL_HC_GONE 16
@@ -467,7 +469,7 @@
  typedef struct { IOSurfaceRef surf; uint32_t id; void *base; size_t alloc; nvk_buffer b; int refs; uint64_t idle; } nvmtl_hc_ent;
  static nvmtl_hc_ent g_hc[NVMTL_HC_SLOTS];
  static pthread_mutex_t g_hc_lock = PTHREAD_MUTEX_INITIALIZER;
-@@ -7729,14 +7770,16 @@
+@@ -7729,14 +7768,16 @@
  // out of the table into gone[] (at most NVMTL_HC_GONE; the rest go next time).  The caller frees them unlocked.
  static unsigned nvmtl_hc_sweep(uint64_t now, nvmtl_hc_ent *gone)
  {
@@ -486,7 +488,7 @@
          nvmtl_hc_ent *old = NULL;
          for (unsigned i = 0; i < NVMTL_HC_SLOTS; i++)
              if (g_hc[i].surf && !g_hc[i].refs && (!old || g_hc[i].idle < old->idle)) old = &g_hc[i];
-@@ -7871,20 +7914,28 @@
+@@ -7871,20 +7912,28 @@
      if (nvmtl_vk_surface_host_import(base, alloc, &b)) return -1;
      atomic_fetch_add(&g_hc_misses, 1);
      nvk_buffer dup; memset(&dup, 0, sizeof dup);
@@ -499,12 +501,12 @@
          if (e->surf && e->id == id && e->alloc == alloc) { e->refs++; *out = e->b; dup = b; slot = e; break; }  // raced
          if (!e->surf && !slot) slot = e;
 +        else if (e->surf && !e->refs && (!oldest_idle || e->idle < oldest_idle->idle)) oldest_idle = e;
-+    }
+     }
 +    if (!slot && !dup.mem && oldest_idle) {
 +        evict = *oldest_idle;
 +        memset(oldest_idle, 0, sizeof *oldest_idle);
 +        slot = oldest_idle;
-     }
++    }
      if (slot && !dup.mem) {
          slot->surf = (IOSurfaceRef)CFRetain(surf); slot->id = id; slot->base = base; slot->alloc = alloc; slot->b = b; slot->refs = 1;
          slot->idle = 0; *out = b;
@@ -517,3 +519,46 @@
      if (dup.mem) nvmtl_vk_buffer_destroy(&dup);
      return 0;
  }
+@@ -7948,6 +7997,8 @@
+             VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkBuffer)hb->buf, 0, VK_WHOLE_SIZE };
+         pvkCmdPipelineBarrier(c.cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &toHost, 0, NULL);
+     }
++    nvmtl_vk_cmd_use_import(&c, hb);
++    nvmtl_vk_cmd_xres_complete(&c);
+     const int xrc = nvmtl_vk_submit_wait_at(&c, to_image ? "surface upload (host)" : "surface readback (host)");
+     if (!xrc) {
+         if (to_image) __atomic_fetch_add(&g_vk_host_in, 1, __ATOMIC_RELAXED);
+@@ -7971,6 +8022,7 @@
+         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, range };
+     pvkCmdPipelineBarrier(c.cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &toRead);
+     img->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    nvmtl_vk_cmd_xres_complete(&c);
+     return nvmtl_vk_submit_wait_at(&c, "surface zero (fresh private copy)");
+ }
+ // </wtl>
+@@ -8036,8 +8088,14 @@
+     static int on = -1;
+     if (on < 0) {
+         const char *e = getenv("XEMTL_ASYNC_TEX_UPLOAD");
+-        on = e && e[0] == '1';
+-        nvlog("vk: async texture upload %s (NVMTL_ASYNC_TEX_UPLOAD)", on ? "ON" : "OFF (default)");
++        if (e && e[0] == '0') on = 0;
++        else if (e && e[0] == '1') on = 1;
++        else {
++            const char *me = getprogname();
++            const int is_ws = (me && strcmp(me, "WindowServer") == 0);
++            on = is_ws && access("/private/tmp/xemtl-no-async-tex-upload", F_OK) != 0;
++        }
++        nvlog("vk: async texture upload %s (XEMTL_ASYNC_TEX_UPLOAD)", on ? "ON" : "OFF");
+     }
+     return on;
+ }
+@@ -8127,6 +8185,8 @@
+     snprintf(upload_context.who, sizeof upload_context.who, "%s", upload_label);
+     nvmtl_loss_event("texture_upload_recorded", &upload_context, 0, 0, g_state, g_state,
+         0, (uintptr_t)img->img, (uintptr_t)stageb->buf, bytes, 0);
++    if (img->mem && nvmtl_xres_on()) p_anv_xres_use((VkCommandBuffer)c->cb, (VkDeviceMemory)img->mem);
++    nvmtl_vk_cmd_xres_complete(c);
+     if (au) {
+         // submit without waiting; queue order + the SHADER_READ barrier above order the copy before any later
+         // draw that samples this image, and the handle is finished before a readback, destroy or re-upload.
