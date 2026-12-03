@@ -186,6 +186,22 @@
         {
           "file": "patches/graphics/0025-mesa-anv-dyn-ssbo-push-and-bulk-desc-copy.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0026-xemtl-stagemgr-60fps-ccs-standin-pool-and-zero-arc.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0027-mesa-anv-offscreen-fast-clear-and-runtime-state-fastpath.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0028-xegfx-shmem-contiguous-multipage-runs.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0029-xemtl-xres-pool-guard-and-witness-wraparound.patch",
+          "status": "production"
         }
       ]
     }

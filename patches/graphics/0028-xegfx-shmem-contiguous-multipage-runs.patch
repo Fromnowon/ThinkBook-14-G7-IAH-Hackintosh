@@ -1,0 +1,176 @@
+--- a/shim/src/fbsd/xg_vm.c
++++ b/shim/src/fbsd/xg_vm.c
+@@ -171,6 +171,8 @@
+ /* S37.31 P1: fast single-page vmap & batched shmem pool allocation */
+ int xg_vm_vmap_fast = 1;
+ int xg_vm_shmem_batch = 1;
++int xg_vm_shmem_contig = 64;
++volatile unsigned long long xg_vm_sb_contig_runs, xg_vm_sb_contig_pages, xg_vm_sb_contig_fallbacks;
+ volatile unsigned long long xg_vm_vmap_fast_hits, xg_vm_vmap_fast_fallbacks;
+ volatile unsigned long long xg_vm_sb_calls, xg_vm_sb_pages, xg_vm_sb_pool_pages;
+ volatile unsigned long long xg_vm_sb_t_pop, xg_vm_sb_t_zero, xg_vm_sb_t_ins;
+@@ -1421,7 +1423,9 @@
+ 	struct pctrie_iter pages;
+ 	unsigned long long t0, t1, t2, t3;
+ 	u_long nrun, ridx = 0, filled = 0, pool_used = 0, i;
++	u_long hole = 0;
+ 	bool stop = false;
++	int max_c;
+ 
+ 	if (!xg_vm_shmem_batch || object == NULL || count == 0 || object->memattr != VM_MEMATTR_DEFAULT)
+ 		return (0);
+@@ -1429,7 +1433,115 @@
+ 		count = XG_VM_SB_CHUNK;
+ 	xg_vm_init();
+ 	atomic_add_64(&xg_vm_sb_calls, 1);
++
++	max_c = xg_vm_shmem_contig;
++	if (max_c >= 4 && count >= 4) {
++		u_long hole_start;
++
++		t0 = mach_absolute_time();
++		VM_OBJECT_WLOCK(object);
++		vm_page_iter_init(&pages, object);
++		while (filled < count) {
++			vm_pindex_t pindex = (vm_pindex_t)(start + filled);
++			vm_page_t m = vm_radix_iter_lookup(&pages, pindex);
++
++			if (m != NULL) {
++				if (m->busy_lock == VPB_UNBUSIED && vm_page_all_valid(m)) {
++					xg_vm_wire(m);
++					out[filled++] = m;
++					continue;
++				}
++				stop = true;
++				break;
++			}
++			hole_start = (u_long)(start + filled);
++			hole = 1;
++			while (filled + hole < count &&
++			    vm_radix_iter_lookup(&pages, (vm_pindex_t)(hole_start + hole)) == NULL)
++				hole++;
++			break;
++		}
++		VM_OBJECT_WUNLOCK(object);
++
++		if (stop || filled == count) {
++			if (filled > 0)
++				atomic_add_64(&xg_vm_sb_pages, filled);
++			return (filled);
++		}
++
++		if (hole >= 4) {
++			u_long chunk = hole;
++			struct xg_vm_run *cr = NULL;
++
++			if (chunk > (u_long)max_c)
++				chunk = (u_long)max_c;
++			if (chunk > XG_VM_SB_CHUNK)
++				chunk = XG_VM_SB_CHUNK;
++			while (chunk >= 4) {
++				cr = xg_vm_run_alloc(chunk, 0, ~(vm_paddr_t)0, PAGE_SIZE, 0,
++				    VM_MEMATTR_DEFAULT, XG_RUN_PAGES, NULL);
++				if (cr != NULL)
++					break;
++				atomic_add_64(&xg_vm_sb_contig_fallbacks, 1);
++				chunk >>= 1;
++			}
++			t1 = mach_absolute_time();
++			if (cr != NULL) {
++				u_long used_c = 0;
+ 
++				if (cr->kva != NULL)
++					memset(cr->kva, 0, ptoa(chunk));
++				else
++					for (i = 0; i < chunk; i++)
++						xg_vm_zero(&cr->pages[i]);
++				for (i = 0; i < chunk; i++) {
++					cr->pages[i].flags |= PG_ZERO;
++					cr->pages[i].valid = VM_PAGE_BITS_ALL;
++				}
++				t2 = mach_absolute_time();
++
++				VM_OBJECT_WLOCK(object);
++				vm_page_iter_init(&pages, object);
++				for (i = 0; i < chunk; i++) {
++					vm_pindex_t pindex = (vm_pindex_t)(hole_start + i);
++					vm_page_t m;
++
++					if (vm_radix_iter_lookup(&pages, pindex) != NULL)
++						break;
++					m = &cr->pages[i];
++					m->busy_lock = VPB_CURTHREAD_EXCLUSIVE;
++					if (vm_page_iter_insert(m, object, pindex, &pages) != 0) {
++						m->busy_lock = VPB_UNBUSIED;
++						break;
++					}
++					xg_vm_wire(m);
++					atomic_store_rel_int(&m->busy_lock, VPB_UNBUSIED);
++					out[filled++] = m;
++					used_c++;
++				}
++				VM_OBJECT_WUNLOCK(object);
++				t3 = mach_absolute_time();
++
++				for (i = used_c; i < chunk; i++)
++					xg_vm_page_release(&cr->pages[i]);
++				atomic_add_64(&xg_vm_sb_t_pop, t1 - t0);
++				atomic_add_64(&xg_vm_sb_t_zero, t2 - t1);
++				atomic_add_64(&xg_vm_sb_t_ins, t3 - t2);
++				if (used_c > 0) {
++					atomic_add_64(&xg_vm_sb_contig_runs, 1);
++					atomic_add_64(&xg_vm_sb_contig_pages, used_c);
++				}
++				if (filled > 0)
++					atomic_add_64(&xg_vm_sb_pages, filled);
++				return (filled);
++			}
++		}
++		if (filled > 0) {
++			atomic_add_64(&xg_vm_sb_pages, filled);
++			return (filled);
++		}
++	}
++
+ 	t0 = mach_absolute_time();
+ 	nrun = xg_vm_pool_pop_batch(runs, (u_long)count);
+ 	t1 = mach_absolute_time();
+--- a/shim/src/xnu/xg_kext.cpp
++++ b/shim/src/xnu/xg_kext.cpp
+@@ -2477,14 +2477,16 @@
+ extern "C" volatile unsigned long long xg_vm_runs_alloc, xg_vm_runs_free, xg_vm_objs_new, xg_vm_objs_free;
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_vmpool_max, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_pool_max, 0,
+     "§37.31: freed single pages kept for reuse, at most (pages; 0 = off)");
+-extern "C" int xg_vm_vmap_fast, xg_vm_shmem_batch;
++extern "C" int xg_vm_vmap_fast, xg_vm_shmem_batch, xg_vm_shmem_contig;
+ extern "C" volatile unsigned long long xg_vm_vmap_fast_hits, xg_vm_vmap_fast_fallbacks,
+     xg_vm_sb_calls, xg_vm_sb_pages, xg_vm_sb_pool_pages, xg_vm_sb_t_pop, xg_vm_sb_t_zero, xg_vm_sb_t_ins,
+-    xg_vm_sb_t_sg, xg_vm_sb_t_dma;
++    xg_vm_sb_t_sg, xg_vm_sb_t_dma, xg_vm_sb_contig_runs, xg_vm_sb_contig_pages, xg_vm_sb_contig_fallbacks;
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_vmap_fast, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_vmap_fast, 0,
+     "S37.31 P1: direct KVA for single-page default-memattr vmap (0 = off)");
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_shmem_batch, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_shmem_batch, 0,
+     "S37.31 P1: batched shmem page grab from vm pool (0 = off)");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_shmem_contig, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_shmem_contig, 0,
++    "Contiguous multi-page shmem run max pages (default 64 = 256 KB; 0 = off)");
+ static int
+ xegfx_uhold_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+ {
+@@ -2526,7 +2528,9 @@
+ 	}
+ 	if (n > 0 && n < (int)sizeof buf)
+ 		n += snprintf(buf + n, sizeof buf - (size_t)n,
++		    "\nshmem contig: max %d, runs %llu, pages %llu, fallbacks %llu"
+ 		    "\nvm live: npages %lu, runs +%llu/-%llu, objs +%llu/-%llu",
++		    xg_vm_shmem_contig, xg_vm_sb_contig_runs, xg_vm_sb_contig_pages, xg_vm_sb_contig_fallbacks,
+ 		    xg_vm_npages, xg_vm_runs_alloc, xg_vm_runs_free, xg_vm_objs_new, xg_vm_objs_free);
+ 	if (n > 0 && n < (int)sizeof buf) {
+ 		unsigned long long sn = 0, se = 0, sw = 0, ss = 0, sm = 0, sr = 0;
+@@ -2652,6 +2656,7 @@
+ 	&sysctl__debug_xegfx_surf_sync,
+ 	&sysctl__debug_xegfx_vmap_fast,
+ 	&sysctl__debug_xegfx_shmem_batch,
++	&sysctl__debug_xegfx_shmem_contig,
+ 	&sysctl__debug_xegfx_gt,
+ 	&sysctl__debug_xegfx_gt_act,
+ 	&sysctl__debug_xegfx_gt_min,

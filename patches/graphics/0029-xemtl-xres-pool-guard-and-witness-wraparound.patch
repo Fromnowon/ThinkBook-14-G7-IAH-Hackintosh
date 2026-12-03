@@ -1,0 +1,120 @@
+--- a/plugin/XeMTLDevice.m
++++ b/plugin/XeMTLDevice.m
+@@ -797,8 +797,8 @@
+         if (nvmtl_vk_buffer_create(len, 1, &b->_b)) { nvmtl_alloc_failed("newBufferWithLength"); return nil; }
+     }
+     if (nvmtl_vk_xres_buf_on()) {
+-        if (b->_b.mem) nvmtl_vk_xres_mark_mem(b->_b.mem);
+-        if (b->_shadow.mem) nvmtl_vk_xres_mark_mem(b->_shadow.mem);
++        if (b->_b.mem && !b->_b.pool) nvmtl_vk_xres_mark_mem(b->_b.mem);
++        if (b->_shadow.mem && !b->_shadow.pool) nvmtl_vk_xres_mark_mem(b->_shadow.mem);
+     }
+     if (!gZeroSkip) nvmtl_zero_new_buffer(b, len);
+     nvlog("newBufferWithLength:%lu storage %d -> %p%s", (unsigned long)len, (int)b->_storage, (__bridge void *)b, b->_b.map ? "" : " VRAM"); return b; }
+--- a/plugin/NVMTLDevice_contract.m
++++ b/plugin/NVMTLDevice_contract.m
+@@ -44,9 +44,9 @@
+     // the caller's pointer, and the GPU side lives in VRAM. Under 1 MiB the transfer outweighs the win (the same
+     // threshold the Shared pair uses), so small buffers stay zero-copy.
+     if (sm == MTLStorageModeManaged && a1 >= (1u << 20) && nvmtl_vk_buffer_import_host(a0, a1, &b->_shadow) == 0) {
+-        if (nvmtl_vk_xres_buf_on()) nvmtl_vk_xres_mark_mem(b->_shadow.mem);
++        if (nvmtl_vk_xres_buf_on() && !b->_shadow.pool) nvmtl_vk_xres_mark_mem(b->_shadow.mem);
+         if (nvmtl_vk_buffer_create(a1, 0, &b->_b) == 0) {
+-            if (nvmtl_vk_xres_buf_on()) nvmtl_vk_xres_mark_mem(b->_b.mem);
++            if (nvmtl_vk_xres_buf_on() && !b->_b.pool) nvmtl_vk_xres_mark_mem(b->_b.mem);
+             [b didModifyRange:NSMakeRange(0, a1)];
+             { static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: managed %lu bytes -> VRAM copy, caller's pages are the shadow", (unsigned long)a1); }
+             return b;
+@@ -56,7 +56,7 @@
+         return b;
+     }
+     if (nvmtl_vk_buffer_import_host(a0, a1, &b->_b) == 0) {
+-        if (nvmtl_vk_xres_buf_on()) nvmtl_vk_xres_mark_mem(b->_b.mem);
++        if (nvmtl_vk_xres_buf_on() && !b->_b.pool) nvmtl_vk_xres_mark_mem(b->_b.mem);
+         static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: IMPORTED the caller's pages (%lu bytes at %p) \u2014 zero copy", (unsigned long)a1, a0);
+         return b;
+     }
+@@ -65,7 +65,7 @@
+         nvlog("newBufferWithBytesNoCopy: could neither import nor allocate %lu bytes -> nil", (unsigned long)a1);
+         return nil;
+     }
+-    if (nvmtl_vk_xres_buf_on()) nvmtl_vk_xres_mark_mem(b->_b.mem);
++    if (nvmtl_vk_xres_buf_on() && !b->_b.pool) nvmtl_vk_xres_mark_mem(b->_b.mem);
+     memcpy(b->_b.map, a0, a1);
+     b->_hostPtr = a0; b->_hostLen = (size_t)a1;
+     b->_hostReadOnly = nvmtl_range_is_readonly(a0, (size_t)a1);
+--- a/plugin/NVMTLObjects.m
++++ b/plugin/NVMTLObjects.m
+@@ -1130,7 +1130,7 @@
+         b->_storage = MTLStorageModeShared;
+         b->_ropt = 0;
+         if (nvmtl_vk_buffer_create((size_t)length, 1, &b->_b) == 0 && b->_b.map) {
+-            if (nvmtl_vk_xres_buf_on()) nvmtl_vk_xres_mark_mem(b->_b.mem);
++            if (nvmtl_vk_xres_buf_on() && !b->_b.pool) nvmtl_vk_xres_mark_mem(b->_b.mem);
+             memcpy(b->_b.map, bytes, (size_t)length);
+             nvmtl_vk_v21_sp_note((size_t)length);
+             return b;
+--- a/plugin/nvmtl_vk.c
++++ b/plugin/nvmtl_vk.c
+@@ -3642,7 +3642,7 @@
+     pthread_mutex_lock(&g_keep_lock); if (g_keep_npage < NVMTL_KEEP) { p->next = NULL; g_keep_page[g_keep_npage++] = p; kept = 1; } pthread_mutex_unlock(&g_keep_lock);
+     return kept;
+ }
+-#define NVMTL_WIT_SLOTS 4096u
++#define NVMTL_WIT_SLOTS 65536u
+ #define NVMTL_WSEQ_BLIND 0xFFFFFFFFu
+ static nvk_buffer g_wit; static int g_wit_state;
+ static uint32_t g_wit_seq;
+@@ -3673,6 +3673,7 @@
+     do s = __atomic_add_fetch(&g_wit_seq, 1, __ATOMIC_RELAXED); while (s == 0 || s == NVMTL_WSEQ_BLIND);
+     VkMemoryBarrier toT = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT };
+     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &toT, 0, NULL, 0, NULL);
++    if (g_wit.mem) nvmtl_vk_cmd_use_mem(c, g_wit.mem);
+     pvkCmdFillBuffer(c->cb, (VkBuffer)g_wit.buf, (VkDeviceSize)(s % NVMTL_WIT_SLOTS) * 4, 4, s);
+     VkMemoryBarrier toH = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT };
+     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &toH, 0, NULL, 0, NULL);
+@@ -3686,12 +3687,26 @@
+     if (nvmtl_wit_read(s) != s) __atomic_add_fetch(&g_wit_ctl_fired, 1, __ATOMIC_RELAXED);
+     else nvlog("vk: keep witness CONTROL DID NOT FIRE - slot already held %u before its submit; the witness proves nothing", s);
+ }
++static uint64_t g_wit_overtaken;
++static inline int nvmtl_wit_is_overtaken(uint32_t v, uint32_t s)
++{
++    if (v == 0 || v == s) return 0;
++    const int32_t diff = (int32_t)(v - s);
++    return diff > 0 && (((uint32_t)diff) % NVMTL_WIT_SLOTS) == 0;
++}
+ static int nvmtl_keep_verdict(uint32_t s)
+ {
+     if (!nvmtl_keep_on() || s == NVMTL_WSEQ_BLIND) return 0;
+     if (s == 0) return 1;
+     if (g_state != 1 || g_wit_state <= 0) return -1;
+-    if (nvmtl_wit_read(s) == s) { __atomic_add_fetch(&g_wit_ok, 1, __ATOMIC_RELAXED); return 1; }
++    const uint32_t v0 = nvmtl_wit_read(s);
++    if (v0 == s) { __atomic_add_fetch(&g_wit_ok, 1, __ATOMIC_RELAXED); return 1; }
++    if (nvmtl_wit_is_overtaken(v0, s)) {
++        if (__atomic_fetch_add(&g_wit_overtaken, 1, __ATOMIC_RELAXED) < 8)
++            nvlog("vk: keep witness %u overtaken by %u (+%u laps) after fence signaled - retiring pool safely",
++                  s, v0, (uint32_t)(v0 - s) / NVMTL_WIT_SLOTS);
++        return 0;
++    }
+     static long wait_ms = -1; if (wait_ms < 0) { const char *e = getenv("XEMTL_WIT_WAIT_MS"); wait_ms = e ? atol(e) : 1000; }
+     const uint64_t w0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     for (;;) {
+@@ -3702,9 +3717,15 @@
+                 nvlog("vk: keep witness %u landed only %llu us AFTER the flush returned - the flush is not synchronous any more", s, (unsigned long long)us);
+             return 1;
+         }
++        if (nvmtl_wit_is_overtaken(v, s)) {
++            if (__atomic_fetch_add(&g_wit_overtaken, 1, __ATOMIC_RELAXED) < 8)
++                nvlog("vk: keep witness %u overtaken by %u (+%u laps) after %llu us - retiring pool safely",
++                      s, v, (uint32_t)(v - s) / NVMTL_WIT_SLOTS, (unsigned long long)us);
++            return 0;
++        }
+         if (us >= (uint64_t)wait_ms * 1000) {
+             if (!__atomic_fetch_add(&g_wit_leak, 1, __ATOMIC_RELAXED))
+-                nvlog("vk: keep witness %u NOT seen after %ld ms (slot holds %u) - pool and pages LEAKED, not reused", s, wait_ms, v);
++                nvlog("vk: keep witness %u NOT seen after %ld ms (slot holds %u) FAILED - pool and pages LEAKED, not reused", s, wait_ms, v);
+             return -1;
+         }
+         if (us < 1000) sched_yield(); else usleep(50);
