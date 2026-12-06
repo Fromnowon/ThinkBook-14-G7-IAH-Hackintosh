@@ -5,121 +5,61 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.svg">
-    <img src="assets/wake-milestone.svg" width="100%" alt="2026-12-02 最新进展：无 U 盘 NVMe 双系统（零破 Win11）与 ELAN 指纹（锁屏/管理员/sudo + RidgeKeyHUD）实机打通，7 小时 S0ix 整晚过夜 98.9% 驻留 2.5s 秒醒，PSR1+CPUFriend 显著降耗。">
+    <img src="assets/wake-milestone.svg" width="100%" alt="最新进展：无 U 盘 NVMe 双系统、ELAN 指纹、7 小时 S0ix 整晚过夜与 2.5 秒唤醒。">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
-    <img src="assets/compatibility-snake.svg" width="100%" alt="日用适配矩阵：100 格寄存器像素蛇，91% 已可用（PASS），7% 已知不足（WARN），2% 待验证（TODO）。">
+    <img src="assets/compatibility-snake.svg" width="100%" alt="日用适配矩阵：91% 已可用，7% 已知不足，2% 待验证。">
   </picture>
 </p>
 
-| 日用适配估计 | 包含哪些功能 |
-| --- | --- |
-| 🟩 **91% 已可用** | **显示与输入**：Arc 140T 驱动 3072 × 1920 @ 120 Hz 内屏并支持 `B1` 跨重启亮度记忆、`C1` 120 Hz 硬件光标（`1373 us` 零超时启用）、无损动态 PSR1 / `DMC DC5` 省电与 `XeMTL` 描述符快照/台前调度/App Sandbox 硬件加速；Goodix `GXTP5100`（GPIO 中断、防跳点与 `I2C0` LPSS D3 PM 唤醒）、内建键盘、亮度键与电池正常。<br>**指纹与交互**：ELAN `04F3:0C8C`（`XHCI.HS05`）经 `RidgeKey 1.1.1`（`libfprint elanmoc` 免补丁握手，保留 Win11 指纹）已实机打通**锁屏指纹解锁、14 项系统管理员弹窗与终端 `sudo`**，配套自研零轮询全局置顶提示窗 [RidgeKeyHUD](tools/fingerprint/RidgeKeyHUD/)（零内核/EFI 改动、零睡眠断言）。<br>**联网与声音**：I219-V v4 千兆有线（归位内建 `en0`）、BE200 Wi-Fi 7（`en2` 关联与 D3hot 重连）及蓝牙 `v2.5.3`、`ALC257`（`SimpleHDA + AppleALC`）、`UTBMap`（XHCI 11 + TXHC 2）。<br>**引导与睡眠**：OpenCore 1.0.8 已迁移至**内置 NVMe ESP（`\EFI\OC\` + 独立 UEFI 启动项）实现无 U 盘 3s 双系统引导**，原厂 `\EFI\Microsoft\` 与 `\EFI\Boot\bootx64.efi` 零改动，外置 U 盘保留首位作为救砖基线；开机默认常驻 `mode=3` S0ix 挂起，`ECWK + ThinkBookECWake v1.2.2` 与 `0007`/`0008`/`0009` 补丁实现 7 小时过夜 `98.9%` `SLP_S0` 与电源键/开合盖 `2.5s` 稳态亮屏，配合 `CPUFriend 1.3.0` + 动态 PSR1 显著压降桌面与办公功耗。 |
-| 🟥 **7% 已知不足** | **极限模糊负荷**：Tahoe 前台焦点触发 45-Pass `Liquid Glass` 实时模糊链时，GPU 重采样自身仍使极端合成场景停在 ~`60 帧/秒`（`XeMTL` 加速与 `C1` 硬件光标已将指针独立解耦并将 Dock 滑动由 `48.65` 提至 `60.43 帧/秒`，切走焦点可恢复 `80–90+ 帧/秒`）。<br>**待机耗电**：早期带 USB Hub 等外设过夜约 `1.22%/h`，仍有剩余 `11` 项 PMC 阻塞域待压降。 |
-| 🟨 **2% 待验证** | **外设实验**：BayHub SD 读卡器冷启动读卡（`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`）。<br>**纯电池长睡复测**：修复唤醒并拔除外设后的纯电池整晚续航复测。 |
+本项目是一台 **ThinkBook 14 G7+ IAH** 的 macOS Tahoe 黑苹果适配记录与源码真源：Core Ultra 9 285H + Arc 140T，3072 × 1920 @ 120 Hz，保留原厂 Windows 11 双系统。仓库只提供可审计的 ACPI、OpenCore 配置、Kext 源码与补丁栈，不提供免编译 EFI 包。
 
-<p align="center"><sub><a href="#源码构建与开发者协作">源码协作</a>　·　<a href="#实机记录">实机记录</a>　·　<a href="#后续验证">后续验证</a></sub></p>
+## 当前状态
 
-## 源码构建与开发者协作
-
-本仓库**仅面向具备独立编译与内核/ACPI 排障能力的开发者协作**，已彻底移除面向终端用户的免编译分发包与一键安装包。全部平台适配成果均以可审计的真源形式维护：
-
-| 目录 / 入口 | 定位与职责 | PR 协作边界 |
-| :--- | :--- | :--- |
-| [acpi/](acpi/) | 11 张生产启用 `.dsl` 源码、[APIC 转换工具](acpi/x2apic_to_lapic.py)与 [实验表](acpi/experimental/) | 全部表强制 `If (_OSI ("Darwin"))` 隔离以保护原厂 Windows 11；用于修复 S0ix 约束、设备电源或 `GPRW` |
-| [config/build_config.py](config/build_config.py) | 声明式 OpenCore `1.0.8` 生成脚本（产出占位于 [config/config.plist](config/config.plist)） | 统一管理 `ACPI.Patch`、`DeviceProperties`、39 项 `Kernel.Add` 与 `boot-args`；PR 改脚本后必须同步导出 `.plist` |
-| [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | `ECWK`（`TBEC0001`）GPE `0x6E` EC 唤醒协同与 BE200 `ASPM L1` 恢复驱动 C++ 源码与 [build.sh](kexts/ThinkBookECWake/build.sh) | 睡前排空 `_Q47`、唤醒源提权与 BE200 `ASPM L1` 自动恢复；另附机型 Codeless [ThinkBookI2CArrowLakeH.kext](kexts/ThinkBookI2CArrowLakeH.kext/Contents/Info.plist)、[UTBMap.kext](kexts/UTBMap.kext/Contents/Info.plist) 与 [CPUFriendDataProvider.kext](kexts/CPUFriendDataProvider.kext/Contents/Info.plist) |
-| [patches/](patches/) | 锁定上游 Commit 的补丁栈（见 [upstream.lock.json](patches/upstream.lock.json)） | 涵盖 `i219-v`、`be200`、`voodoo-i2c`（LPSS D3 PM / `INTC105E` / `GXTP5100`）及 `graphics/`（含已转正的 `XeMTL` / `C1` 光标 / 沙盒 `XGDR` / 动态 PSR1+DC5 补丁） |
-| [tools/s0ix/](tools/s0ix/) | 只读 S0ix、PMC 阻塞域、唤醒源与纯电池功耗采集脚本 + [脱敏脚本](tools/s0ix/redact.sh) | 用于提交睡眠耗电修复或图形优化 PR 前采集可复核的 A/B 实测对比 |
-| [tools/fingerprint/RidgeKeyHUD/](tools/fingerprint/RidgeKeyHUD/) | 原生 Cocoa（Objective-C）全局置顶指纹验证提示悬浮窗（配套 `RidgeKey`） | `kqueue` 事件驱动零轮询（空载 `0% CPU`、零睡眠断言），全屏应用上方置顶且不抢键盘焦点 |
-| [scripts/verify_repo.py](scripts/verify_repo.py) | 零依赖跨平台门禁脚本，与 [GitHub Actions CI](.github/workflows/ci.yml) 同源运行 | 自动检查配置确定性、Darwin 隔离、双系统红线、补丁完整性、断链与隐私脱敏 |
-
-> 提交 PR 前请先阅读 [**开发者协作与 PR 指南**](CONTRIBUTING.md)（重点开放攻关：**剩余 11 项 PMC 阻塞域压降**、**45-Pass `Liquid Glass` 渲染进一步调优**、**BayHub SD 冷启动读卡**）。
-
-## 实机记录
-
-实测基线：`21TK`，BIOS `R6CN24WW`，Tahoe `25A354`，天马 `TMA2061` 内屏，`MacBookPro16,2` 机型身份。OpenCore `1.0.8` 生产树为 `110` 项 / `32.64 MiB` 零孤儿结构（`12` 张 Darwin 隔离 ACPI 表、`39` 条 `Kernel.Add` 中启用 `31` 项），已采用**内置 NVMe ESP 零破坏独立引导**方案落地：仅向内置硬盘 ESP 新增 `\EFI\OC\`（109 文件，占 32.62 MiB / 剩余 219 MiB）并注册独立 UEFI 固件项 `OpenCore`（`\EFI\OC\OpenCore.efi`），原厂 `\EFI\Microsoft\`、`\EFI\Boot\bootx64.efi` 与 `Windows Boot Manager` 保持零改动；固件启动顺序固定为 **`EFI USB Device` → `OpenCore` → `Windows Boot Manager`**（无 U 盘自动进硬盘 OpenCore 3s 双启，按 `F12` 可绕过 OpenCore 原厂直启 Win11，极端情况插回未改动 U 盘即可自动首位救砖）。
-
-### 睡眠与待机
-
-| 测试条件 | 实测结果 |
-| :--- | :--- |
-| **7 小时插电过夜**<br><sub>2026-12-02 现行生产基线</sub> | `01:33 → 08:34`（`7 h 01 min`）净硬件 `SLP_S0` 驻留 **`6 h 56 min 35 s`（`98.90%`）**、`C10: 99%`；期间 **5 轮静默 `DarkWake -> Maintenance Sleep`** 全部自动复睡零误亮屏，次晨单按电源键 **`2.517 s`** 一次亮屏，零崩溃 / 零 `MMIO unreliable`，醒后自动恢复 BE200 `ASPM L1`。 |
-| **插电短睡功耗**<br><sub>满电、保留外设</sub> | 蓝牙与 `ALC257` 声卡全启用后，外置 USB-C 功率计读数降至 **1.60–1.61 W**；CPU 封装 C10 驻留约 **99%**，平台 SLP_S0 驻留 **91.47%–92.74%**。 |
-| **纯电池过夜参考**<br><sub>早期带 USB Hub、U 盘、网卡与接收器</sub> | 在开机默认常驻 `mode=3` 下 **7.35 小时电量 92% → 83%**（约 **1.22%/h**；含醒后亮屏共 `7.93 h` 均功 **1.56 W**），期间 5 次 DarkWake 均自主回睡零崩溃（去外设纯电池续航复测待补）。 |
-| **桌面亮屏空载**<br><sub>31% 亮度、`120 Hz` 同工况</sub> | 在 `ThinkBookECWake v1.2.2` + [0009](patches/graphics/0009-xegfx-irqoff-bootarg-and-pm-diag.patch) 基础上叠加 [0018](patches/graphics/0018-xegfx-dyn-psr1-and-arl-dc5-diag.patch) + [0019](patches/graphics/0019-xkpi-dyn-psr1-ondemand-vblank.patch) 无损动态 PSR1 / 按需 vblank / Arrow Lake `DMC DC5`（`xegfx.dyn_psr=1`）：保留 `120 Hz` + USB 3.1 Hub + `1000 Hz` 无线接收器同工况下，外置 USB-C 实表空载由 `12.533 W` 降至 **`9.874–10.075 W`（-21.2%）**，`dc5` 硬件计数持续递增、`WindowServer` 唤醒降至 `0.73 ms/s`（`2.39 /s`）。 |
-| **日常办公轻中载**<br><sub>4 进程突发 + 120 Hz UI</sub> | 配合 `CPUFriend 1.3.0` + 分档定制 [CPUFriendDataProvider.kext](kexts/CPUFriendDataProvider.kext/Contents/Info.plist)（前台 `REALTIME_SHORT=0x00` / `USER_INTERACTIVE=0x20` / `USER_INITIATED=0x30`、`EPP=0x30`、`perf-bias=5` 解锁 AC 态交互动画帧率；后台保持 `UTILITY=0xB0` / `BACKGROUND=0xC8` 与电池 `lpm_ratio=28` 即 `2.8 GHz` 甜点）：电池自动低电量模式压至 **`11.41 W`**（实表 `12.68 W`，算力较原生 2.4 GHz 提升 `+18.7%`），AC 态兼顾高交互响应与后台省电。 |
-
-在 `SSDT-ECWAKE-ThinkBook.aml`（`ECWK`）+ `ThinkBookECWake v1.2.2`（睡前排空 `_Q47`、醒后 `25 ms` EC 响应等待 + `GPE 0x6E` 有界轮询识别 `0x33`/`0x34` 电源键码与只读 ECMM 复核，并于开机 `+45 s` / 睡醒 `+10 s` 自动恢复 BE200 `ASPM L1`）以及 [0007-xegfxaccel-dm-dup-willsleep-guard.patch](patches/graphics/0007-xegfxaccel-dm-dup-willsleep-guard.patch)（拦截 `DarkWake -> Maintenance Sleep` 重复 `WillSleep` 导致的背光亮但纯黑屏）和 [0008-xegfx-darkwake-d3-ioctl-gate.patch](patches/graphics/0008-xegfx-darkwake-d3-ioctl-gate.patch)（`DarkWake` PCI D3 态全量 DRM ioctl/open/close 双层门禁与 `xgGtMin` 保护，消除 `MMIO unreliable` / `GuC reset` 报错）联合加固下，整晚 7 小时过夜验证命中 `dup_skip=5`、`WindowServer` PID 始终保持不变、`debug.xegfx_sleep_mode=3` 未熔断、全程 **0 条** `MMIO unreliable` / `GuC reset` / `Display Pipe` 报错且零新增 `.panic` / `.ips`，长睡唤醒可靠性已完全闭环。
-
-### 桌面流畅度
-
-日常桌面与 Dock 动画由 Arc 140T 硬件加速；主要瓶颈是 Tahoe `Liquid Glass` 的 45-Pass 实时模糊链。
-
-| 场景 | 结果 |
-| :--- | :--- |
-| 重模糊前台焦点 | 约 `60 fps`；失焦后恢复 `80–90+ fps` |
-| Stage Manager | 约 `60 fps` |
-| Edge 重毛玻璃滚屏 | 约 `78 fps` |
-| 动态壁纸 | 切换 `0.29–0.62 s`，空闲 CPU `0%` |
-
-补丁与详细测试记录见 [patches/README.md](patches/README.md)。
+- ✅ **显示**：Arc 140T 硬件加速，120 Hz 内屏、跨重启亮度记忆与硬件光标。
+- ✅ **睡眠**：S0ix `mode=3`，7 小时过夜 `98.9%` `SLP_S0`，电源键约 `2.5 s` 唤醒。
+- ✅ **日常外设**：BE200 Wi-Fi 7 / 蓝牙、ALC257 声卡、Goodix GPIO 触控板、ELAN 指纹（锁屏 / 管理员 / `sudo`）。
+- ✅ **双系统**：OpenCore 已迁至内置 NVMe ESP，原厂 Windows 引导零改动，外置 U 盘作为救砖基线。
+- ⚠️ **已知限制**：极端 `Liquid Glass` 模糊场景约 `60 fps`；待机耗电仍有优化空间。
+- ⚠️ **待验证**：BayHub SD 读卡器；去外设纯电池整晚续航复测。
 
 <details>
 <summary>查看 120 Hz 实机截图</summary>
 
 ![ThinkBook 实机上内建显示器选择 120 Hz，旁边为 Tahoe 26.0 系统信息](assets/thinkbook-120hz.png)
 
-<sub>2026-12-01 实机截图。内建面板配置为 `TL145MDXP02`，系统设置显示 120 Hz；`B1` 跨重启亮度记忆已通过 `88%` / `31%` 双闭环验收。</sub>
-
 </details>
 
-<details>
-<summary>查看九项硬件与平台边界的实测信息</summary>
+## 源码与协作
 
-| 硬件 | 已验证的表现 |
+本仓库面向能独立编译和排查内核 / ACPI 问题的开发者。详细硬件与实测记录见 [docs/status.md](docs/status.md)。
+
+| 入口 | 内容 |
 | :--- | :--- |
-| **Arc 140T 核显** | `XeGfx 0.0.44` 与 `XeMTL` 驱动 120 Hz（HBR3 ×4 无压缩）合成；`XeGfxDisplay 0.5-m3d` 实现 `B1` 跨重启亮度记忆；动态 PSR1 + `DMC DC5` 与全量 App Sandbox 硬件加速均已转正。 |
-| **S0ix 睡眠与唤醒** | 开机默认常驻 `mode=3` S0ix 挂起，实测 7 小时过夜 `98.90%` `SLP_S0`、`C10: 99%`、5 轮 `DarkWake` 自动复睡、电源键 `2.517 s` 秒醒；`ECWK` + `ThinkBookECWake v1.2.2`（开机/睡醒自动恢复 BE200 `ASPM L1`）与 `0007`/`0008`/`0009`（`xegfx.irqoff_check=0`）兼顾稳态亮屏与低功耗。 |
-| **I219-V 有线网卡** | `I219V24-K1Fix v4` 协商千兆链路并归位内建 `en0`（`IOBuiltin=Yes`），睡中协同门控 `GBE` 与 `PSF4`。 |
-| **BE200 无线与蓝牙** | `AirportItlwm-25A354-OUI`（`en2`）+ `-s0ixwifipm` 睡后自动重连；蓝牙 `v2.5.3 + BlueToolFixup v2.7.5` 根治 `bluetoothd` 32s 崩溃且零睡眠阻塞。 |
-| **Goodix 触控板** | `GXTP5100` 使用原生 GPIO 中断并修正单帧跳点，`I2C0` 启用 PCI D3 PM 消除 LPSS 睡眠阻塞且唤醒正常。 |
-| **Realtek 音频** | `ALC257` 通过 `SimpleHDA 1.0.2 + AppleALC 1.9.8`（`layout-id=18`）驱动，输入输出正常且睡中降低约 `0.44 W`。 |
-| **ELAN 指纹识别** | `04F3:0C8C`（`XHCI.HS05`，`FW 24`、`79×79`）经 `RidgeKey 1.1.1` 免补丁打通锁屏解锁、14 项系统管理员弹窗与终端 `sudo`（保留 Win11 原有指纹，非 SEP Touch ID）；配套自研 [RidgeKeyHUD](tools/fingerprint/RidgeKeyHUD/) 全局置顶提示窗（零轮询、零睡眠断言）。 |
-| **键盘、USB 与身份** | `VoodooPS2Keyboard` + `BrightnessKeys` + `ReYogaSMC`、`CPUFriend 1.3.0`、`UTBMap`（XHCI 11 + TXHC 2）、电池、RGB 摄像头与 `MacBookPro16,2` 机型身份均正常。 |
-| **已知平台边界** | 固件无原生 S3 且不支持 S4 写盘休眠；NPU（`VPU0`）、`ISHD` 传感器集线器、红外摄像头与 SST 阵列麦克风无驱动；原生 SEP Touch ID（Apple Pay / 钥匙串自动填充）平台不可模拟。 |
+| [acpi/](acpi/) | Darwin 隔离的 ACPI 源码与实验表 |
+| [config/](config/) | OpenCore 声明式配置与生成脚本 |
+| [kexts/](kexts/) | ThinkBookECWake 与机型专属 Kext |
+| [patches/](patches/) | 图形、网卡、触控板等补丁栈 |
+| [tools/](tools/) | S0ix 诊断与 RidgeKeyHUD |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | PR 流程与不可妥协的红线 |
 
-<details>
-<summary>展开查看设备 ID 与 120 Hz 调试记录</summary>
+当前重点：剩余 PMC 阻塞域、纯电池续航、BayHub SD 读卡器与 `Liquid Glass` 性能。
 
-本机使用 Arrow Lake-H 平台。Arc 140T 的 PCI ID 为 `8086:7D51`，I219-V 为 `8086:57A1`，BE200 为 `8086:272B`，`I2C0` 为 `8086:7778`，声卡为 `8086:7728` / `10EC:0257`，指纹传感器为 `04F3:0C8C`（`XHCI.HS05`）。
+## 下一步
 
-天马面板切换到 120 Hz 时，硬件实际像素时钟与请求值仅差 **1 kHz**。旧驱动要求两者完全相等，因而把硬件已成功应用的模式判为失败。
+- [ ] 去外设纯电池整晚续航复测，继续压降 PMC 阻塞域。
+- [ ] 验证 BayHub SD 读卡器冷启动读卡与睡眠影响。
+- [ ] 进一步优化极端 `Liquid Glass` 模糊场景。
 
-</details>
+## 上游
 
-</details>
+- **图形**：[WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl)
+- **引导与睡眠**：[OpenCore](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) · [CPUFriend](https://github.com/acidanthera/CPUFriend)
+- **网络**：[IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm)
+- **输入、指纹与音频**：[VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC)
 
-<sub><a href="patches/README.md">补丁栈总览</a> · <a href="evidence/display-120hz.txt">120 Hz 前后日志</a> · <a href="patches/graphics/0001-120hz-clock.patch">时钟补丁</a> · <a href="patches/graphics/0002-xegfxdisplay-b1-persist.patch">B1 亮度记忆补丁</a> · <a href="tools/fingerprint/RidgeKeyHUD/">RidgeKeyHUD 源码</a> · <a href="licenses/">许可证清单</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>
-
-## 后续验证
-
-- [x] **7 小时整晚睡眠与次日电源键唤醒验收（2026-12-02 已完成）。** 在 `ThinkBookECWake v1.2.2` + `0007`/`0008`/`0009` 生产基线下实测整晚 `98.90%` `SLP_S0`、5 轮 `DarkWake` 自动复睡、次晨 `2.517 s` 电源键一次亮屏且零报错。
-- [x] **内置 NVMe ESP 无 U 盘双系统迁移（2026-12-02 已完成）。** 向内置 ESP 仅新增 `\EFI\OC\` 并注册独立 UEFI 启动项 `OpenCore`，原厂 Win11 零改动、救砖 U 盘保留首位，无 U 盘重启验收通过。
-- [x] **ELAN `04F3:0C8C` 用户态指纹与全局提示窗验收（2026-12-02 已完成）。** `RidgeKey 1.1.1` 免补丁打通锁屏解锁、14 项系统管理员弹窗与终端 `sudo`（保留 Win11 指纹），并配套发布自研零轮询置顶悬浮窗 [RidgeKeyHUD](tools/fingerprint/RidgeKeyHUD/)。
-- [x] **上机实测掉帧与硬件光标补丁（2026-12-01 已完成）。** `XeMTLDriver` 描述符加速与 `C1` 120 Hz 硬件光标（含 S0ix 唤醒重应用）已通过单变量实机 A/B 验收与 60 s `mode=3` 睡眠唤醒回归，并转正合入 [patches/graphics/](patches/graphics/)。
-- [ ] **去外设纯电池续航复测与 PMC 压降。** 拔除 USB 外设复测整晚纯电池掉电速率，并排查剩余 `11` 项 PMC 阻塞域（欢迎开发者通过 `CONTRIBUTING.md` 认领并提交 PR）。
-- [ ] **单变量验证 BayHub SD 读卡器。** 实机测试 BayHub SD 冷启动读卡（`SSDT-O2SD-8621.dsl` + `CtlnaSDXC`）及对 S0ix 睡眠的影响，通过后按源码 PR 规范合入。
-
-## 上游项目
-
-| 领域 | 项目与贡献 |
-| :--- | :--- |
-| 图形 | XeGfx 驱动、显示与渲染补丁，以及另一台 ThinkBook 的 framebuffer 和 Metal 实测。[WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 的 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) |
-| 引导与待机 | [OpenCorePkg](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) · [CPUFriend](https://github.com/acidanthera/CPUFriend) |
-| 网络 | [IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [Eric-AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm) |
-| 输入、指纹与音频 | [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC) |
+<sub>最后更新：2026-12-06　·　<a href="patches/README.md">补丁栈总览</a> · <a href="evidence/display-120hz.txt">120 Hz 日志</a> · <a href="licenses/">许可证</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>
