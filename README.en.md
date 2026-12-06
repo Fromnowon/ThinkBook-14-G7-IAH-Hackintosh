@@ -23,7 +23,7 @@ This repository is the bring-up record and developer source of truth for macOS T
 | Status | Area | Result |
 | :--- | :--- | :--- |
 | ✅ | Display | Arc 140T acceleration, 120 Hz internal panel, brightness persistence and hardware cursor |
-| ✅ | Sleep | S0ix `mode=3`, 7-hour overnight run at `98.9%` `SLP_S0`, power-button wake in about `2.5 s` |
+| ✅ | Sleep | S0ix `mode=3`, 68-hour lid-closed battery run at `99.6%` `SLP_S0` (about `0.59%/h`), wake in about `2.5 s` |
 | ✅ | Daily peripherals | BE200 Wi-Fi 7 / Bluetooth, ALC257 audio, Goodix GPIO trackpad, ELAN fingerprint for login, admin prompts and `sudo` |
 | ✅ | Dual boot | OpenCore now lives on the internal NVMe ESP; the factory Windows boot path is untouched and the external USB drive remains the rescue baseline |
 | ⚠️ | Known limits | Extreme `Liquid Glass` blur scenes run at about `60 fps`; idle power can still improve |
