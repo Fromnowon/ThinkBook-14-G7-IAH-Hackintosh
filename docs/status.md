@@ -1,6 +1,6 @@
 # 硬件与实测记录
 
-> 本页保存详细技术档案；项目首页只保留关键结论。最后更新：2026-12-06。
+> 本页保存详细技术档案；项目首页只保留关键结论。最后更新：2026-12-07。
 
 ## 实测基线
 
@@ -60,11 +60,30 @@
 
 补丁与逐项验证说明见 [patches/README.md](../patches/README.md)。
 
+## 视频硬件解码（M1 → M2 → M3，2026-12-07）
+
+通过启用独立媒体 GT1（`vcs0`/`vcs1`/`vecs0` + GuC/HuC clear-media/GSC `r102.1.15.1926`）、Mesa ANV Vulkan Video 解码与基于 MIT `videotoolbox`（精简共享版 FFmpeg 9.0.2 + `vtdirect` 零拷贝直写 `IOSurface`）的系统级 VideoToolbox 插件注册，实现 4 路硬件视频解码：
+
+| 编解码器与样本 | 路径 | 吞吐（`vtdec --async`） | 像素级校验 |
+| :--- | :--- | :--- | :--- |
+| 4K60 H.264 High 8-bit (`420v`) | `path=direct` 零拷贝 | **`245.0 fps`**（`4.08 ms/f`，`cpu 1.09 ms`） | 与 Apple 软解 100% MD5 一致 |
+| 4K60 HEVC Main 8-bit (`420v`) | `path=direct` 零拷贝 | **`422.9 fps`**（`2.37 ms/f`，`cpu 1.13 ms`） | 与 Apple 软解 100% MD5 一致 |
+| 4K60 HEVC Main10 10-bit (`x420`) | `path=direct` 零拷贝 | **`368.9 fps`**（`2.71 ms/f`，`cpu 1.23 ms`） | 与 Apple 软解 100% MD5 一致 |
+| AV1 Main 8-bit / 10-bit | `path=direct` 零拷贝 | **`1684.8` / `1776.4 fps`**（320p 样片） | 与 `libavcodec` 100% MD5 一致 |
+| VP9 Profile 0 8-bit | `path=direct` 零拷贝 | **`324.5 fps`**（320p 样片） | 零错误，deferred copy 正常 |
+
+- **应用与浏览器端到端实测**：
+  - **QuickTime Player**：播放 4K60 HEVC 10-bit 自动走 `Vulkan Video direct` 零拷贝硬解。
+  - **Microsoft Edge（默认沙盒）**：GPU 进程与 `VTDecoderXPCService` 零拦截加载全部解码库；4K60 H.264（`59.37 fps / 0 丢帧`）较软解整机实拍功耗直降 **`-5.30 W`**（`39.28 W → 33.98 W`），用户态 CPU 占用由 `10.4%–13.2%` 降至 `4.5%–6.5%`（`idle 91.5%`）。
+  - **亮屏待机与 S0ix 零退化**：开启 GT1 后空载 **GT0 RC6 `99.8%`**、**Media GT1 MC6 `100%`**、`PSR1 + DMC DC5`（`dc_en=0x2 dc_st=0x2 idle=1`）正常工作，日常满载外设（含 USB 3.1 Hub + USB 千兆网卡 + 无线接收器）亮屏空载回稳至 **`11.66 W`**；75 s S0ix 回归维持 `C10: 99%`、`SLP_S0` 零新增阻塞域。
+  - **已知沙盒边界**：Safari `com.apple.WebKit.GPU` 受 macOS 系统沙盒硬性限制，禁止映射 `/Library/GPUBundles/` 下第三方 GPU 插件；Chrome / Edge / QuickTime / IINA / mpv / FFmpeg 均无此限制。PXP/HDCP 因 macOS 无 MEI 不支持。
+
 ## 硬件状态
 
 | 状态 | 功能 |
 | :--- | :--- |
 | ✅ 已可用 | Arc 140T 硬件加速、B1 跨重启亮度记忆、C1 硬件光标、动态 PSR1、DMC DC5 压降 |
+| ✅ 已可用 | 独立媒体 GT1 + Vulkan Video + VideoToolbox 硬件解码（H.264 / HEVC 8&10-bit / AV1 / VP9） |
 | ✅ 已可用 | I219-V 板载有线 S0ix、BE200 Wi-Fi 7、BE200 蓝牙 v2.5.3 |
 | ✅ 已可用 | ALC257 声卡（SimpleHDA + AppleALC） |
 | ✅ 已可用 | Goodix GXTP5100 GPIO 中断触控板、LPSS D3 PM、唤醒与手势 |

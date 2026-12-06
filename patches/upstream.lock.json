@@ -202,6 +202,22 @@
         {
           "file": "patches/graphics/0029-xemtl-xres-pool-guard-and-witness-wraparound.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0030-xegfx-media-gt1-huc-gsc-wc-and-slpc-clflush.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0031-mesa-anv-video-decode-auto-enable-and-dpb-sanitize.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0032-videotoolbox-gen12-av1-filmgrain-fallback-and-64-bindings.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0033-xemtl-intelxe-videotoolbox-registration.patch",
+          "status": "production"
         }
       ]
     }

@@ -23,6 +23,7 @@ This repository is the bring-up record and developer source of truth for macOS T
 | Status | Area | Result |
 | :--- | :--- | :--- |
 | ✅ | Display | Arc 140T acceleration, 120 Hz internal panel, brightness persistence and hardware cursor |
+| ✅ | Video decode | Hardware H.264, HEVC (8/10-bit), AV1 and VP9 decoding (Vulkan Video + zero-copy VideoToolbox) |
 | ✅ | Sleep | S0ix `mode=3`, 68-hour lid-closed battery run at `99.6%` `SLP_S0` (about `0.59%/h`), wake in about `2.5 s` |
 | ✅ | Daily peripherals | BE200 Wi-Fi 7 / Bluetooth, ALC257 audio, Goodix GPIO trackpad, ELAN fingerprint for login, admin prompts and `sudo` |
 | ✅ | Dual boot | OpenCore now lives on the internal NVMe ESP; the factory Windows boot path is untouched and the external USB drive remains the rescue baseline |
@@ -59,9 +60,9 @@ Current focus: remaining PMC blockers, battery-only runtime, the BayHub SD reade
 
 ## Upstream
 
-- **Graphics**: [WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl)
+- **Graphics & video decode**: [WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) · [intel-gpu-macos-driver](https://github.com/yusufklncc/intel-gpu-macos-driver)
 - **Boot & sleep**: [OpenCore](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) · [CPUFriend](https://github.com/acidanthera/CPUFriend)
 - **Networking**: [IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm)
 - **Input, fingerprint & audio**: [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC)
 
-<sub>Last updated: 2026-12-06　·　<a href="patches/README.md">Patch stack</a> · <a href="evidence/display-120hz.txt">120 Hz log</a> · <a href="licenses/">Licenses</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Same-model discussion</a></sub>
+<sub>Last updated: 2026-12-07　·　<a href="patches/README.md">Patch stack</a> · <a href="evidence/display-120hz.txt">120 Hz log</a> · <a href="licenses/">Licenses</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Same-model discussion</a></sub>

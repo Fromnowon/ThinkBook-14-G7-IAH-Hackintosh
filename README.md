@@ -23,6 +23,7 @@
 | 状态 | 模块 | 结果 |
 | :--- | :--- | :--- |
 | ✅ | 显示 | Arc 140T 硬件加速，120 Hz 内屏、跨重启亮度记忆与硬件光标 |
+| ✅ | 视频硬解 | H.264 / HEVC（8/10-bit）/ AV1 / VP9 硬件解码（Vulkan Video + VideoToolbox 零拷贝） |
 | ✅ | 睡眠 | S0ix `mode=3`，68 小时纯电池合盖 `99.6%` `SLP_S0`（约 `0.59%/h`），约 `2.5 s` 唤醒 |
 | ✅ | 日常外设 | BE200 Wi-Fi 7 / 蓝牙、ALC257 声卡、Goodix GPIO 触控板、ELAN 指纹（锁屏 / 管理员 / `sudo`） |
 | ✅ | 双系统 | OpenCore 已迁至内置 NVMe ESP，原厂 Windows 引导零改动，外置 U 盘作为救砖基线 |
@@ -59,9 +60,9 @@
 
 ## 上游
 
-- **图形**：[WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl)
+- **图形与硬解**：[WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) · [intel-gpu-macos-driver](https://github.com/yusufklncc/intel-gpu-macos-driver)
 - **引导与睡眠**：[OpenCore](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) · [CPUFriend](https://github.com/acidanthera/CPUFriend)
 - **网络**：[IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm)
 - **输入、指纹与音频**：[VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC)
 
-<sub>最后更新：2026-12-06　·　<a href="patches/README.md">补丁栈总览</a> · <a href="evidence/display-120hz.txt">120 Hz 日志</a> · <a href="licenses/">许可证</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>
+<sub>最后更新：2026-12-07　·　<a href="patches/README.md">补丁栈总览</a> · <a href="evidence/display-120hz.txt">120 Hz 日志</a> · <a href="licenses/">许可证</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>

@@ -1,0 +1,345 @@
+Subject: [PATCH 0030] XeGfx/xkpi: enable standalone Media GT1 (VCS/VECS/GSC + HuC), vmap WC flush and GT_MEDIA SLPC clflush
+
+Enables Arrow Lake-H standalone Media GT (GT1: vcs0, vcs1, vecs0) behind the
+xegfx-media-gt NVRAM gate, embeds mtl_huc_gsc.bin and mtl_gsc_1.bin firmware,
+honors Write-Combining (WC) with initial cache flush in LinuxKPI vmap() for
+Wa_22016122933, and flushes the non-contiguous GT_MEDIA SLPC shared page after
+slpc_shared_data_reset().
+---
+--- a/xegfx/shim/include/xg_i915.h
++++ b/xegfx/shim/include/xg_i915.h
+@@ -19,6 +19,12 @@
+ 	unsigned int	guc_ver;	/* major << 16 | minor << 8 | patch of the loaded image */
+ 	int		engines;	/* uabi engines */
+ 	int		render_minor;	/* -1 without a render node */
++	/* XeGfx M1: GT 1 (media), -1 when it was not brought up */
++	int		media_guc_status;
++	int		media_huc_status;
++	int		media_gsc_status;
++	int		media_guc_submission;
++	int		media_huc_auth;	/* bit 0: clear media (GuC), bit 1: PXP (GSC) */
+ };
+ 
+ struct xg_i915_exec {
+--- a/xegfx/shim/src/xnu/xg_kext.cpp
++++ b/xegfx/shim/src/xnu/xg_kext.cpp
+@@ -62,6 +62,9 @@
+ kern_return_t _stop(kmod_info_t *ki, void *d);
+ KMOD_EXPLICIT_DECL(org.watchthelight.XeGfx, "0.0.32", _start, _stop)
+ char xg_env[512];
++/* XeGfx M1: NVRAM xegfx-media-gt as read at boot (0xffffffff: boot path not taken) and whether GT1 was asked for */
++static uint32_t gMediaGate = 0xffffffffu;
++static bool gMediaOn;
+ int xg_progress;	/* last breadcrumb a running stage reached; the guard journals it */
+ extern unsigned int xg_pci_irqs;
+ extern "C" unsigned int xg_pci_handled;
+@@ -1220,6 +1223,7 @@
+  * when disp_level >= 2, so nothing here runs on a normal boot.
+  */
+ static bool xg_nvram_flag(const char *key);
++static void xg_media_gate(void);	/* XeGfx M1 */
+ 
+ extern "C" void
+ xg_display_nub_publish(int child_devices, int bdb_blocks)
+@@ -1709,6 +1713,13 @@
+ 		xg_put(d, "gsc-fw-status", (uint32_t)st.gsc_status);
+ 		xg_put(d, "engines", st.engines, 8);
+ 		xg_put(d, "render-minor", (uint32_t)st.render_minor);
++		xg_put(d, "media-gate", gMediaGate);
++		xg_put(d, "media-gt-on", gMediaOn ? 1 : 0, 8);
++		xg_put(d, "media-guc-fw-status", (uint32_t)st.media_guc_status);
++		xg_put(d, "media-huc-fw-status", (uint32_t)st.media_huc_status);
++		xg_put(d, "media-gsc-fw-status", (uint32_t)st.media_gsc_status);
++		xg_put(d, "media-guc-submission", (uint32_t)st.media_guc_submission, 8);
++		xg_put(d, "media-huc-auth", (uint32_t)st.media_huc_auth, 8);
+ 		xg_put(d, "result", (uint32_t)rc);
+ 		if (gResident)
+ 			gResident->setProperty("XeGfxGt", d);
+@@ -2962,7 +2973,72 @@
+ 	o->release();
+ 	return armed;
+ }
++
++/*
++ * XeGfx M1: NVRAM /options xegfx-media-gt, 4 bytes LE (sudo nvram xegfx-media-gt=%01%00%00%00).
++ * 1 = bring GT1 up once: rewritten to 2 and synced before stage 4 touches GT1, so a hang or panic is followed by a
++ * primary-GT-only boot. 3 = keep GT1 on. 0, 2 or missing = skip GT1 (the baseline). OpenCore does not manage the key.
++ */
++static uint32_t
++xg_nvram_u32(const char *key, uint32_t dflt)
++{
++	IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane);
++	uint32_t val = dflt;
+ 
++	if (o == nullptr)
++		return dflt;
++	if (OSObject *v = o->copyProperty(key)) {
++		if (OSNumber *n = OSDynamicCast(OSNumber, v)) {
++			val = n->unsigned32BitValue();
++		} else if (OSData *d = OSDynamicCast(OSData, v)) {
++			const uint8_t *p = (const uint8_t *)d->getBytesNoCopy();
++			unsigned int len = d->getLength();
++
++			if (p != nullptr && len >= 4)
++				val = xg_le32(p);
++			else if (p != nullptr && len >= 1)
++				val = p[0];
++		}
++		v->release();
++	}
++	o->release();
++	return val;
++}
++
++static bool
++xg_nvram_put_u32(const char *key, uint32_t val)
++{
++	IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane);
++	uint8_t b[4] = { (uint8_t)val, (uint8_t)(val >> 8), (uint8_t)(val >> 16), (uint8_t)(val >> 24) };
++	bool ok = false;
++
++	if (o == nullptr)
++		return false;
++	if (OSData *d = OSData::withBytes(b, sizeof(b))) {
++		ok = o->setProperty(key, d);
++		d->release();
++	}
++	if (IODTNVRAM *nv = OSDynamicCast(IODTNVRAM, o))
++		nv->sync();
++	o->release();
++	return ok && xg_nvram_u32(key, 0xffffffffu) == val;
++}
++
++static void
++xg_media_gate(void)
++{
++	uint32_t g = xg_nvram_u32("xegfx-media-gt", 0);
++
++	gMediaGate = g;
++	if (g == 1)
++		gMediaOn = xg_nvram_put_u32("xegfx-media-gt", 2);	/* no try unless the one-shot is consumed first */
++	else if (g == 3)
++		gMediaOn = true;
++	if (gMediaOn)
++		strlcat(xg_env, " xegfx.media_gt=1", sizeof(xg_env));
++	IOLog("XeGfx M1: media GT gate %u -> %s\n", g, gMediaOn ? "on" : "off");
++}
++
+ /* K4: NVRAM xegfx-disp-bootmode, 16 bytes LE: 'XBM1', refresh mHz, desktop width, height (the adapter writes it) */
+ static bool
+ xg_nvram_boot_mode(uint32_t *mhz, uint32_t *w, uint32_t *h)
+@@ -3259,6 +3335,7 @@
+ 
+ 			/* level 2 makes intel_bios_init publish XeGfxDisplayNub after parsing the VBT (xg_display_hook.c) */
+ 			strlcat(xg_env, " compat.linuxkpi.i915_xegfx_disp_level=2", sizeof(xg_env));
++			xg_media_gate();	/* XeGfx M1 */
+ 			/*
+ 			 * K1 staged eDP takeover (NVRAM xegfx-disp-kms=1): the real display runs -- i915 builds the
+ 			 * internal panel's outputs and reads the firmware pipe back -- but commits nothing (the overlays
+--- a/xegfx/tools/link.sh
++++ b/xegfx/tools/link.sh
+@@ -19,7 +19,7 @@
+ done
+ # firmware linked into the binary, so no daemon round trip is needed (empty table without linux-firmware)
+ FW=${XEGFX_FW:-$HOME/src/xe-src/linux-firmware}
+-FWS="mtl_guc_70.bin mtl_dmc.bin"
++FWS="mtl_guc_70.bin mtl_dmc.bin mtl_huc_gsc.bin mtl_gsc_1.bin"  # XeGfx M1: HuC/GSC for GT1
+ { printf '.section __DATA,__const\n.p2align 3\n.globl _xg_fw_embedded\n_xg_fw_embedded:\n'
+   i=0; for f in $FWS; do [ -f "$FW/$f" ] || continue
+     printf '.quad n%d, d%d, e%d - d%d\n' $i $i $i $i; i=$((i+1)); done
+@@ -39,6 +39,7 @@
+ if [ -f "$FW/mtl_guc_70.bin" ]; then
+   mkdir -p "$B/Resources"
+   cp "$FW/mtl_guc_70.bin" "$FW/mtl_dmc.bin" "$FW/LICENSE.i915" "$B/Resources/"
++  for f in mtl_huc_gsc.bin mtl_gsc_1.bin; do [ -f "$FW/$f" ] && cp "$FW/$f" "$B/Resources/"; done  # XeGfx M1
+ fi
+ codesign -s - -f "$ROOT/out/XeGfx.kext" >/dev/null 2>&1 || true
+ echo "XeGfx.kext $(stat -f %z "$B/MacOS/XeGfx") B"
+--- a/xkpi/src/lkpi/linux_page.c
++++ b/xkpi/src/lkpi/linux_page.c
+@@ -74,6 +74,14 @@
+ extern int pat_works;
+ #endif
+ 
++/*
++ * XeGfx M1: set by intel_gt.c when the media GT is brought up. i915 then relies on real write-combining maps
++ * (Wa_22016122933: memory shared with the media GT's GuC must not sit in the CPU cache). 0 keeps the old
++ * behaviour: the pages' own memory attribute, whatever prot asks for.
++ */
++int xg_vmap_honor_wc;
++extern void xg_vm_x_flush(void *va, unsigned long long len);	/* XeGfx M1 */
++
+ void
+ si_meminfo(struct sysinfo *si)
+ {
+@@ -466,10 +474,13 @@
+ 	unsigned long long *pa;
+ 	unsigned int i;
+ 	void *off;
++	int ma = count != 0 ? pages[0]->md.pat_mode : VM_MEMATTR_DEFAULT;
+ 
+ 	if (count == 0)
+ 		return (NULL);
+-	if (count == 1 && xg_vm_vmap_fast && pages[0]->md.pat_mode == VM_MEMATTR_DEFAULT) {
++	if (xg_vmap_honor_wc && pgprot2cachemode(prot) == VM_MEMATTR_WRITE_COMBINING)
++		ma = VM_MEMATTR_WRITE_COMBINING;	/* XeGfx M1 */
++	if (count == 1 && xg_vm_vmap_fast && ma == VM_MEMATTR_DEFAULT) {
+ 		off = xg_vm_page_direct_kva(pages[0]);
+ 		if (off != NULL)
+ 			return (off);
+@@ -477,11 +488,15 @@
+ 	pa = malloc(count * sizeof(*pa), M_TEMP, M_WAITOK);
+ 	for (i = 0; i < count; i++)
+ 		pa[i] = VM_PAGE_TO_PHYS(pages[i]);
+-	/* as pmap_qenter did: the pages' own memory attribute, not prot */
+-	off = xg_vm_vmap_pa(pa, count, pages[0]->md.pat_mode);
++	/* as pmap_qenter did: the pages' own memory attribute, not prot (unless XeGfx M1 asks for WC) */
++	off = xg_vm_vmap_pa(pa, count, ma);
+ 	free(pa, M_TEMP);
+-	if (off != NULL)
++	if (off != NULL) {
++		/* XeGfx M1: flush stale WB cache lines from shmem zeroing before non-snooped UC GPU access */
++		if (xg_vmap_honor_wc && ma == VM_MEMATTR_WRITE_COMBINING)
++			xg_vm_x_flush(off, ptoa(count));
+ 		vmmap_add(off, ptoa(count));
++	}
+ 	return (off);
+ }
+ 
+--- a/xkpi/exclude.txt
++++ b/xkpi/exclude.txt
+@@ -20,3 +20,5 @@
+ i915_gem_execbuffer.c         # MIT; replaced by src/i915/i915_gem_execbuffer.c (per-stage timing, debug.xegfx_eb, native-display §32.10)
+ i915_vma.c                    # MIT; replaced by src/i915/i915_vma.c (first-bind stage timing, debug.xegfx_eb vb:*, native-display §37.31)
+ i915_gem_shmem.c              # MIT; replaced by src/i915/i915_gem_shmem.c (batched shmem grab from xg_vm_pool)
++intel_gt.c                    # MIT; replaced by src/i915/ (XeGfx M1: GT1 standalone media GT behind xegfx.media_gt)
++intel_guc_slpc.c              # MIT; replaced by src/i915/ (XeGfx M1: GT_MEDIA slpc_shared_data flush)
+--- a/drm-kmod/drivers/gpu/drm/i915/gt/intel_gt.c
++++ b/xkpi/src/i915/intel_gt.c
+@@ -1,9 +1,14 @@
++/* XeGfx M1 overlay of drm-kmod drivers/gpu/drm/i915/gt/intel_gt.c (MIT): GT1 behind xegfx.media_gt */
+ // SPDX-License-Identifier: MIT
+ /*
+  * Copyright © 2019 Intel Corporation
+  */
+ 
+ #include <drm/drm_managed.h>
++#ifdef __FreeBSD__
++#include <sys/kernel.h>	/* TUNABLE_INT_FETCH, XeGfx M1 */
++extern int xg_vmap_honor_wc;	/* lkpi linux_page.c, XeGfx M1 */
++#endif
+ #include <drm/intel/intel-gtt.h>
+ 
+ #include "gem/i915_gem_internal.h"
+@@ -12,30 +17,30 @@
+ #include "i915_drv.h"
+ #include "i915_perf_oa_regs.h"
+ #include "i915_reg.h"
+-#include "intel_context.h"
+-#include "intel_engine_pm.h"
+-#include "intel_engine_regs.h"
+-#include "intel_ggtt_gmch.h"
+-#include "intel_gt.h"
+-#include "intel_gt_buffer_pool.h"
+-#include "intel_gt_clock_utils.h"
+-#include "intel_gt_debugfs.h"
+-#include "intel_gt_mcr.h"
+-#include "intel_gt_pm.h"
+-#include "intel_gt_print.h"
+-#include "intel_gt_regs.h"
+-#include "intel_gt_requests.h"
+-#include "intel_migrate.h"
+-#include "intel_mocs.h"
+-#include "intel_pci_config.h"
+-#include "intel_rc6.h"
+-#include "intel_renderstate.h"
+-#include "intel_rps.h"
+-#include "intel_sa_media.h"
+-#include "intel_gt_sysfs.h"
+-#include "intel_tlb.h"
++#include "gt/intel_context.h"
++#include "gt/intel_engine_pm.h"
++#include "gt/intel_engine_regs.h"
++#include "gt/intel_ggtt_gmch.h"
++#include "gt/intel_gt.h"
++#include "gt/intel_gt_buffer_pool.h"
++#include "gt/intel_gt_clock_utils.h"
++#include "gt/intel_gt_debugfs.h"
++#include "gt/intel_gt_mcr.h"
++#include "gt/intel_gt_pm.h"
++#include "gt/intel_gt_print.h"
++#include "gt/intel_gt_regs.h"
++#include "gt/intel_gt_requests.h"
++#include "gt/intel_migrate.h"
++#include "gt/intel_mocs.h"
++#include "intel_pci_config.h"
++#include "gt/intel_rc6.h"
++#include "gt/intel_renderstate.h"
++#include "gt/intel_rps.h"
++#include "gt/intel_sa_media.h"
++#include "gt/intel_gt_sysfs.h"
++#include "gt/intel_tlb.h"
+ #include "intel_uncore.h"
+-#include "shmem_utils.h"
++#include "gt/shmem_utils.h"
+ 
+ void intel_gt_common_init_early(struct intel_gt *gt)
+ {
+@@ -968,10 +973,23 @@
+ 			 * which causes GuC authentication to fail on GT1.
+ 			 */
+ 			if (!IS_ENABLED(CONFIG_INTEL_MEI_HDCP)) {
+-				drm_info(&i915->drm,
+-						"Skipping GT1 (Standalone Media GT) - MEI driver not available on FreeBSD\n");
+-				ret = 0;
+-				continue;
++				/*
++				 * XeGfx M1: macOS has no MEI either. GuC/HuC(clear media)/GSC on the media GT go
++				 * through the GSC CS, not MEI; only the GSC proxy (PXP) needs MEI. The kext sets
++				 * xegfx.media_gt=1 from the one-shot NVRAM gate xegfx-media-gt.
++				 */
++				int xg_media_gt = 0;
++
++				TUNABLE_INT_FETCH("xegfx.media_gt", &xg_media_gt);
++				if (!xg_media_gt) {
++					drm_info(&i915->drm,
++							"Skipping GT1 (Standalone Media GT) - MEI driver not available on FreeBSD\n");
++					ret = 0;
++					continue;
++				}
++				/* before any media GT object is mapped: Wa_22016122933 needs WC maps that are WC */
++				xg_vmap_honor_wc = 1;
++				drm_info(&i915->drm, "XeGfx: setting up GT1 (Standalone Media GT) without MEI (xegfx.media_gt=1, vmap honours WC)\n");
+ 			}
+ #endif
+ 
+--- a/drm-kmod/drivers/gpu/drm/i915/gt/uc/intel_guc_slpc.c
++++ b/xkpi/src/i915/intel_guc_slpc.c
+@@ -1,3 +1,4 @@
++/* XeGfx M1 overlay of drm-kmod drivers/gpu/drm/i915/gt/uc/intel_guc_slpc.c (MIT): GT_MEDIA shared data flush */
+ // SPDX-License-Identifier: MIT
+ /*
+  * Copyright © 2021 Intel Corporation
+@@ -8,8 +9,8 @@
+ 
+ #include "i915_drv.h"
+ #include "i915_reg.h"
+-#include "intel_guc_slpc.h"
+-#include "intel_guc_print.h"
++#include "gt/uc/intel_guc_slpc.h"
++#include "gt/uc/intel_guc_print.h"
+ #include "intel_mchbar_regs.h"
+ #include "gt/intel_gt.h"
+ #include "gt/intel_gt_regs.h"
+@@ -687,6 +688,11 @@
+ 	GEM_BUG_ON(!slpc->vma);
+ 
+ 	slpc_shared_data_reset(slpc->vaddr);
++	if (slpc_to_gt(slpc)->type == GT_MEDIA) {
++		/* XeGfx M1: ensure GT1 non-snooped UC reads see the reset shared data */
++		drm_clflush_virt_range(slpc->vaddr, slpc->vma->size);
++		wmb();
++	}
+ 
+ 	ret = slpc_reset(slpc);
+ 	if (unlikely(ret < 0)) {
