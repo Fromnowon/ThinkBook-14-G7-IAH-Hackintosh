@@ -1,0 +1,148 @@
+--- a/shim/src/fbsd/xg_vm.c
++++ b/shim/src/fbsd/xg_vm.c
+@@ -171,8 +171,76 @@
+ /* S37.31 P1: fast single-page vmap & batched shmem pool allocation */
+ int xg_vm_vmap_fast = 1;
+ int xg_vm_shmem_batch = 1;
+-int xg_vm_shmem_contig = 64;
++int xg_vm_shmem_contig = 16;
++int xg_vm_shmem_contig_eff = 16;
++static int xg_vm_shmem_contig_last_cfg = 16;
++static unsigned long long xg_vm_sb_contig_backoff_ts;
++#define	XG_VM_CONTIG_SLOW_NS	150000000ull	/* 150 ms: catch XNU vm_page_find_contiguous + zone_gc, ignore boot preemption */
++#define	XG_VM_CONTIG_COOL_NS	60000000000ull	/* 60 s cooldown after failure or slow scan */
+ volatile unsigned long long xg_vm_sb_contig_runs, xg_vm_sb_contig_pages, xg_vm_sb_contig_fallbacks;
++volatile unsigned long long xg_vm_sb_contig_backoffs, xg_vm_sb_contig_slow;
++
++static int
++xg_vm_contig_cap_get(int cfg)
++{
++	int eff, last_cfg;
++	unsigned long long now, ts, elapsed_ns;
++
++	if (cfg < 4)
++		return (0);
++	last_cfg = __atomic_load_n(&xg_vm_shmem_contig_last_cfg, __ATOMIC_RELAXED);
++	if (cfg != last_cfg) {
++		if (__atomic_compare_exchange_n(&xg_vm_shmem_contig_last_cfg, &last_cfg, cfg, 0,
++		    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++			__atomic_store_n(&xg_vm_shmem_contig_eff, cfg, __ATOMIC_RELEASE);
++			__atomic_store_n(&xg_vm_sb_contig_backoff_ts, 0ull, __ATOMIC_RELEASE);
++		}
++		return (cfg);
++	}
++	eff = __atomic_load_n(&xg_vm_shmem_contig_eff, __ATOMIC_ACQUIRE);
++	if (eff > cfg) {
++		__atomic_store_n(&xg_vm_shmem_contig_eff, cfg, __ATOMIC_RELEASE);
++		return (cfg);
++	}
++	if (eff < cfg) {
++		ts = __atomic_load_n(&xg_vm_sb_contig_backoff_ts, __ATOMIC_ACQUIRE);
++		if (ts != 0) {
++			now = mach_absolute_time();
++			elapsed_ns = 0;
++			if (now > ts)
++				absolutetime_to_nanoseconds(now - ts, &elapsed_ns);
++			if (elapsed_ns >= XG_VM_CONTIG_COOL_NS) {
++				if (__atomic_compare_exchange_n(&xg_vm_sb_contig_backoff_ts, &ts, now, 0,
++				    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++					int next_eff = (eff < 4) ? 4 : (eff << 1);
++					if (next_eff > cfg)
++						next_eff = cfg;
++					__atomic_store_n(&xg_vm_shmem_contig_eff, next_eff, __ATOMIC_RELEASE);
++					return (next_eff);
++				}
++			}
++		}
++	}
++	return (eff);
++}
++
++static void
++xg_vm_contig_cap_backoff(u_long failed_chunk, bool is_slow)
++{
++	int target = (failed_chunk >= 8) ? (int)(failed_chunk >> 1) : (is_slow ? 4 : 0);
++	int cur = __atomic_load_n(&xg_vm_shmem_contig_eff, __ATOMIC_ACQUIRE);
++	unsigned long long now = mach_absolute_time();
++
++	__atomic_store_n(&xg_vm_sb_contig_backoff_ts, now, __ATOMIC_RELEASE);
++	while (cur > target) {
++		if (__atomic_compare_exchange_n(&xg_vm_shmem_contig_eff, &cur, target, 0,
++		    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
++			break;
++	}
++	atomic_add_64(&xg_vm_sb_contig_backoffs, 1);
++	if (is_slow)
++		atomic_add_64(&xg_vm_sb_contig_slow, 1);
++}
+ volatile unsigned long long xg_vm_vmap_fast_hits, xg_vm_vmap_fast_fallbacks;
+ volatile unsigned long long xg_vm_sb_calls, xg_vm_sb_pages, xg_vm_sb_pool_pages;
+ volatile unsigned long long xg_vm_sb_t_pop, xg_vm_sb_t_zero, xg_vm_sb_t_ins;
+@@ -1434,7 +1502,7 @@
+ 	xg_vm_init();
+ 	atomic_add_64(&xg_vm_sb_calls, 1);
+ 
+-	max_c = xg_vm_shmem_contig;
++	max_c = xg_vm_contig_cap_get(xg_vm_shmem_contig);
+ 	if (max_c >= 4 && count >= 4) {
+ 		u_long hole_start;
+ 
+@@ -1478,11 +1546,21 @@
+ 			if (chunk > XG_VM_SB_CHUNK)
+ 				chunk = XG_VM_SB_CHUNK;
+ 			while (chunk >= 4) {
++				unsigned long long a0 = mach_absolute_time();
++				unsigned long long a1, alloc_ns = 0;
++
+ 				cr = xg_vm_run_alloc(chunk, 0, ~(vm_paddr_t)0, PAGE_SIZE, 0,
+ 				    VM_MEMATTR_DEFAULT, XG_RUN_PAGES, NULL);
+-				if (cr != NULL)
++				a1 = mach_absolute_time();
++				if (a1 > a0)
++					absolutetime_to_nanoseconds(a1 - a0, &alloc_ns);
++				if (cr != NULL) {
++					if (alloc_ns >= XG_VM_CONTIG_SLOW_NS)
++						xg_vm_contig_cap_backoff(chunk, true);
+ 					break;
++				}
+ 				atomic_add_64(&xg_vm_sb_contig_fallbacks, 1);
++				xg_vm_contig_cap_backoff(chunk, false);
+ 				chunk >>= 1;
+ 			}
+ 			t1 = mach_absolute_time();
+--- a/shim/src/xnu/xg_kext.cpp
++++ b/shim/src/xnu/xg_kext.cpp
+@@ -2488,16 +2488,17 @@
+ extern "C" volatile unsigned long long xg_vm_runs_alloc, xg_vm_runs_free, xg_vm_objs_new, xg_vm_objs_free;
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_vmpool_max, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_pool_max, 0,
+     "§37.31: freed single pages kept for reuse, at most (pages; 0 = off)");
+-extern "C" int xg_vm_vmap_fast, xg_vm_shmem_batch, xg_vm_shmem_contig;
++extern "C" int xg_vm_vmap_fast, xg_vm_shmem_batch, xg_vm_shmem_contig, xg_vm_shmem_contig_eff;
+ extern "C" volatile unsigned long long xg_vm_vmap_fast_hits, xg_vm_vmap_fast_fallbacks,
+     xg_vm_sb_calls, xg_vm_sb_pages, xg_vm_sb_pool_pages, xg_vm_sb_t_pop, xg_vm_sb_t_zero, xg_vm_sb_t_ins,
+-    xg_vm_sb_t_sg, xg_vm_sb_t_dma, xg_vm_sb_contig_runs, xg_vm_sb_contig_pages, xg_vm_sb_contig_fallbacks;
++    xg_vm_sb_t_sg, xg_vm_sb_t_dma, xg_vm_sb_contig_runs, xg_vm_sb_contig_pages, xg_vm_sb_contig_fallbacks,
++    xg_vm_sb_contig_backoffs, xg_vm_sb_contig_slow;
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_vmap_fast, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_vmap_fast, 0,
+     "S37.31 P1: direct KVA for single-page default-memattr vmap (0 = off)");
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_shmem_batch, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_shmem_batch, 0,
+     "S37.31 P1: batched shmem page grab from vm pool (0 = off)");
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_shmem_contig, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_shmem_contig, 0,
+-    "Contiguous multi-page shmem run max pages (default 64 = 256 KB; 0 = off)");
++    "Contiguous multi-page shmem run max pages (default 16 = 64 KB with adaptive backoff; 0 = off)");
+ static int
+ xegfx_uhold_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+ {
+@@ -2539,9 +2540,10 @@
+ 	}
+ 	if (n > 0 && n < (int)sizeof buf)
+ 		n += snprintf(buf + n, sizeof buf - (size_t)n,
+-		    "\nshmem contig: max %d, runs %llu, pages %llu, fallbacks %llu"
++		    "\nshmem contig: max %d (eff %d), runs %llu, pages %llu, fallbacks %llu, backoffs %llu, slow %llu"
+ 		    "\nvm live: npages %lu, runs +%llu/-%llu, objs +%llu/-%llu",
+-		    xg_vm_shmem_contig, xg_vm_sb_contig_runs, xg_vm_sb_contig_pages, xg_vm_sb_contig_fallbacks,
++		    xg_vm_shmem_contig, xg_vm_shmem_contig_eff, xg_vm_sb_contig_runs, xg_vm_sb_contig_pages,
++		    xg_vm_sb_contig_fallbacks, xg_vm_sb_contig_backoffs, xg_vm_sb_contig_slow,
+ 		    xg_vm_npages, xg_vm_runs_alloc, xg_vm_runs_free, xg_vm_objs_new, xg_vm_objs_free);
+ 	if (n > 0 && n < (int)sizeof buf) {
+ 		unsigned long long sn = 0, se = 0, sw = 0, ss = 0, sm = 0, sr = 0;
