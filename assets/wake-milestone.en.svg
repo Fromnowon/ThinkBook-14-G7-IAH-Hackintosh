@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="68" viewBox="0 0 840 68" role="img" aria-labelledby="wme-t wme-d">
-  <title id="wme-t">Latest: Internal NVMe Boot, ELAN Fingerprint &amp; 7h S0ix</title>
-  <desc id="wme-d">2026-12-02: Standalone NVMe dual-boot (Win11 untouched), ELAN fingerprint + RidgeKeyHUD verified, 7h S0ix 98.9% 2.5s wake.</desc>
+  <title id="wme-t">Latest: 4-Way Video Hardware Decode</title>
+  <desc id="wme-d">2026-12-07: Dedicated media GT1 + 4-way VideoToolbox hardware decode; NVMe dual boot, ELAN fingerprint and 7h S0ix retained.</desc>
   <style>
     .wm-font { font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
     @media (prefers-color-scheme: dark) {
@@ -25,11 +25,11 @@
   <g class="wm-font">
     <rect class="wm-badge-bg" x="58" y="13" width="52" height="20" rx="6" fill="#dff2e7"/>
     <text class="wm-badge-fg" x="84" y="27" text-anchor="middle" fill="#1b6540" font-size="11.5" font-weight="600">Latest</text>
-    <text class="wm-title" x="120" y="27.5" fill="#153728" font-size="15" font-weight="600">Internal NVMe Boot, ELAN Fingerprint &amp; S0ix</text>
-    <text class="wm-meta" x="454" y="27" fill="#5a7a6a" font-size="12" font-weight="400">2026-12-02</text>
-    <text class="wm-desc" x="58" y="49" fill="#476858" font-size="13" font-weight="400">USB-free NVMe dual-boot (Win11 intact), ELAN fingerprint + RidgeKeyHUD verified, 7h S0ix 98.9%.</text>
+    <text class="wm-title" x="120" y="27.5" fill="#153728" font-size="15" font-weight="600">4-Way Video Hardware Decode</text>
+    <text class="wm-meta" x="454" y="27" fill="#5a7a6a" font-size="12" font-weight="400">2026-12-07</text>
+    <text class="wm-desc" x="58" y="49" fill="#476858" font-size="13" font-weight="400">Dedicated media GT1 + 4-way VideoToolbox decode; NVMe dual boot, ELAN fingerprint and 7h S0ix retained.</text>
     <rect class="wm-pill-bg" x="668" y="20" width="154" height="28" rx="14" fill="#ffffff" stroke="#c4e1d1"/>
     <circle class="wm-accent-fill" cx="683" cy="34" r="3.5" fill="#1f7a4c"/>
-    <text class="wm-pill-fg" x="694" y="38.5" fill="#1b6540" font-size="12" font-weight="500">91% · NVMe Boot</text>
+    <text class="wm-pill-fg" x="694" y="38.5" fill="#1b6540" font-size="12" font-weight="500">93% · Video Decode</text>
   </g>
 </svg>

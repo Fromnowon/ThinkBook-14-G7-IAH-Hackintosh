@@ -4,15 +4,15 @@
 
 <p>
   <picture>
-    <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.svg">
-    <img src="assets/wake-milestone.svg" width="100%" alt="Latest: NVMe dual boot without USB, ELAN fingerprint, 7-hour S0ix overnight sleep and 2.5-second wake.">
+    <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.en.svg">
+    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest: 4-way VideoToolbox hardware decode; NVMe dual boot, ELAN fingerprint and 7-hour S0ix retained.">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
-    <img src="assets/compatibility-snake.svg" width="100%" alt="Daily usability matrix: 91% working, 7% known limits, 2% unverified.">
+    <img src="assets/compatibility-snake.svg" width="100%" alt="Daily usability matrix: 93% working, 5% known limits, 2% unverified.">
   </picture>
 </p>
 
@@ -27,7 +27,7 @@ This repository is the bring-up record and developer source of truth for macOS T
 | ✅ | Sleep | S0ix `mode=3`, 68-hour lid-closed battery run at `99.6%` `SLP_S0` (about `0.59%/h`), wake in about `2.5 s` |
 | ✅ | Daily peripherals | BE200 Wi-Fi 7 / Bluetooth, ALC257 audio, Goodix GPIO trackpad, ELAN fingerprint for login, admin prompts and `sudo` |
 | ✅ | Dual boot | OpenCore now lives on the internal NVMe ESP; the factory Windows boot path is untouched and the external USB drive remains the rescue baseline |
-| ⚠️ | Known limits | Extreme `Liquid Glass` blur scenes run at about `60 fps`; idle power can still improve |
+| ⚠️ | Known limits | Microphone unsupported; extreme `Liquid Glass` blur scenes run at about `60 fps`; idle power can still improve |
 | ⚠️ | Unverified | BayHub SD reader and a full overnight battery-only run with peripherals removed |
 
 <details>

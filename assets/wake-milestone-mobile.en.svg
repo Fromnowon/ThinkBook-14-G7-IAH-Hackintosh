@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="84" viewBox="0 0 400 84" role="img" aria-labelledby="wmem-t wmem-d">
-  <title id="wmem-t">Latest: Internal NVMe Boot, Fingerprint &amp; S0ix</title>
-  <desc id="wmem-d">2026-12-02: USB-free NVMe boot, ELAN fingerprint + RidgeKeyHUD verified, 7h S0ix 98.9%.</desc>
+  <title id="wmem-t">Latest: 4-Way Video Hardware Decode</title>
+  <desc id="wmem-d">2026-12-07: Dedicated media GT1 + 4-way VideoToolbox decode; NVMe dual boot, ELAN fingerprint and 7h S0ix retained.</desc>
   <style>
     .wm-font { font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
     @media (prefers-color-scheme: dark) {
@@ -20,11 +20,11 @@
   <g class="wm-font">
     <rect class="wm-badge-bg" x="14" y="12" width="50" height="19" rx="5" fill="#dff2e7"/>
     <text class="wm-badge-fg" x="39" y="25" text-anchor="middle" fill="#1b6540" font-size="11" font-weight="600">Latest</text>
-    <text class="wm-meta" x="72" y="25" fill="#5a7a6a" font-size="11" font-weight="400">2026-12-02</text>
+    <text class="wm-meta" x="72" y="25" fill="#5a7a6a" font-size="11" font-weight="400">2026-12-07</text>
     <rect class="wm-pill-bg" x="268" y="12" width="118" height="19" rx="9.5" fill="#ffffff" stroke="#c4e1d1"/>
     <circle class="wm-accent-fill" cx="279" cy="21.5" r="2.8" fill="#1f7a4c"/>
-    <text class="wm-pill-fg" x="288" y="25" fill="#1b6540" font-size="11" font-weight="500">91% · NVMe Boot</text>
-    <text class="wm-title" x="14" y="49" fill="#153728" font-size="14.5" font-weight="600">NVMe Boot, Fingerprint &amp; 7h S0ix</text>
-    <text class="wm-desc" x="14" y="69" fill="#476858" font-size="12.5" font-weight="400">USB-free dual-boot + ELAN HUD, 98.9% SLP_S0 wake.</text>
+    <text class="wm-pill-fg" x="288" y="25" fill="#1b6540" font-size="11" font-weight="500">93% · Video Decode</text>
+    <text class="wm-title" x="14" y="49" fill="#153728" font-size="14.5" font-weight="600">4-Way Video Hardware Decode</text>
+    <text class="wm-desc" x="14" y="69" fill="#476858" font-size="12.5" font-weight="400">Dedicated media GT1; NVMe dual boot &amp; S0ix retained.</text>
   </g>
 </svg>

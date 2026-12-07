@@ -88,7 +88,7 @@
 | ✅ 已可用 | ALC257 声卡（SimpleHDA + AppleALC） |
 | ✅ 已可用 | Goodix GXTP5100 GPIO 中断触控板、LPSS D3 PM、唤醒与手势 |
 | ✅ 已可用 | UTBMap、ELAN 指纹、RidgeKeyHUD、内置 ESP 双系统 |
-| ⚠️ 已知不足 | 极端 `Liquid Glass` 模糊场景约 60 fps；待机耗电仍有优化空间 |
+| ⚠️ 已知不足 | 麦克风无法驱动；极端 `Liquid Glass` 模糊场景约 60 fps；待机耗电仍有优化空间 |
 | ⚠️ 待验证 | BayHub SD 读卡器冷启动读卡与睡眠影响 |
 | ⬜ 未投入 | 可选 SD / 指纹之外的后期外设实验 |
 

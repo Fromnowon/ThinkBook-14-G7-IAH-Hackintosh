@@ -5,14 +5,14 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.svg">
-    <img src="assets/wake-milestone.svg" width="100%" alt="最新进展：无 U 盘 NVMe 双系统、ELAN 指纹、7 小时 S0ix 整晚过夜与 2.5 秒唤醒。">
+    <img src="assets/wake-milestone.svg" width="100%" alt="最新进展：4 路 VideoToolbox 视频硬解打通；NVMe 双系统、ELAN 指纹与 7 小时 S0ix 保持。">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
-    <img src="assets/compatibility-snake.svg" width="100%" alt="日用适配矩阵：91% 已可用，7% 已知不足，2% 待验证。">
+    <img src="assets/compatibility-snake.svg" width="100%" alt="日用适配矩阵：93% 已可用，5% 已知不足，2% 待验证。">
   </picture>
 </p>
 
@@ -27,7 +27,7 @@
 | ✅ | 睡眠 | S0ix `mode=3`，68 小时纯电池合盖 `99.6%` `SLP_S0`（约 `0.59%/h`），约 `2.5 s` 唤醒 |
 | ✅ | 日常外设 | BE200 Wi-Fi 7 / 蓝牙、ALC257 声卡、Goodix GPIO 触控板、ELAN 指纹（锁屏 / 管理员 / `sudo`） |
 | ✅ | 双系统 | OpenCore 已迁至内置 NVMe ESP，原厂 Windows 引导零改动，外置 U 盘作为救砖基线 |
-| ⚠️ | 已知限制 | 极端 `Liquid Glass` 模糊场景约 `60 fps`；待机耗电仍有优化空间 |
+| ⚠️ | 已知限制 | 麦克风无法驱动；极端 `Liquid Glass` 模糊场景约 `60 fps`；待机耗电仍有优化空间 |
 | ⚠️ | 待验证 | BayHub SD 读卡器；去外设纯电池整晚续航复测 |
 
 <details>
