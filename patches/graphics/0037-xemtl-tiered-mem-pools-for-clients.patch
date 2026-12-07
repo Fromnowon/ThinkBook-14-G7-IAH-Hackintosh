@@ -1,0 +1,200 @@
+Subject: [PATCH 0037] XeMTLDriver: tiered Arena/BufferPool/BufPark sizing for non-WindowServer clients to cut wired memory
+
+Previously every Metal client process (40+ daemons, menu bar utilities, and
+apps) inherited WindowServer's full-size suballocator tiers (128 MiB image
+arena keeping 1 empty reserve block permanently, 32 MiB buffer pool keeping
+up to 2 empty blocks, and 256 MiB dead-buffer park). Because XeGfx wires all
+shmem GPU pages in physical RAM, dozens of light clients routinely pinned
+5.5-6.2 GiB of kernel wired memory and ~100k xg_vm_runs.
+
+This patch introduces nvmtl_mem_tier_full() (WindowServer defaults to full;
+all other processes default to compact; overridable via
+XEMTL_MEM_TIER=full|compact):
+- WindowServer (full): unchanged (128M/32M/keep=1 arena, 32M/4M/keep=2 pool,
+  32 slots / 256M / 64M max1 bpark) so 120 Hz desktop & Stage Manager keep
+  identical performance.
+- Non-WindowServer clients (compact): 16M/4M/empty_keep=0 arena (freed back
+  to kernel immediately once empty), 4M/1M/keep=1 buffer pool, and 8 slots /
+  32M / 16M max1 buffer park.
+---
+--- a/plugin/nvmtl_vk.c
++++ b/plugin/nvmtl_vk.c
+@@ -1316,9 +1316,31 @@
+     return -1;
+ }
+ 
+-#define NVMTL_POOL_BLOCK (32u << 20)
+-#define NVMTL_POOL_MAX   (4u << 20)
+-#define NVMTL_POOL_KEEP  2
++// Tiered memory pool policy: keep full-size pools for WindowServer (120 Hz / Stage Manager),
++// use compact pools for regular app & daemon processes so 40+ Metal clients do not wire gigabytes of RAM.
++// Override with XEMTL_MEM_TIER=full or XEMTL_MEM_TIER=compact.
++static int nvmtl_mem_tier_full(void)
++{
++    static int tier = -1;
++    if (tier < 0) {
++        const char *e = getenv("XEMTL_MEM_TIER");
++        if (e && !strcmp(e, "full")) tier = 1;
++        else if (e && !strcmp(e, "compact")) tier = 0;
++        else tier = (getprogname() && !strcmp(getprogname(), "WindowServer")) ? 1 : 0;
++        nvlog("mem tier: %s (proc=%s)", tier ? "full (128M arena, 32M pool, 256M bpark)"
++              : "compact (16M arena, 4M pool, 32M bpark)", getprogname() ?: "?");
++    }
++    return tier;
++}
++#define NVMTL_POOL_BLOCK         (32u << 20)
++#define NVMTL_POOL_BLOCK_COMPACT (4u << 20)
++#define NVMTL_POOL_MAX           (4u << 20)
++#define NVMTL_POOL_MAX_COMPACT   (1u << 20)
++#define NVMTL_POOL_KEEP          2u
++#define NVMTL_POOL_KEEP_COMPACT  1u
++static inline size_t   nvmtl_pool_block(void) { return nvmtl_mem_tier_full() ? NVMTL_POOL_BLOCK : NVMTL_POOL_BLOCK_COMPACT; }
++static inline size_t   nvmtl_pool_max(void)   { return nvmtl_mem_tier_full() ? NVMTL_POOL_MAX   : NVMTL_POOL_MAX_COMPACT; }
++static inline uint32_t nvmtl_pool_keep(void)  { return nvmtl_mem_tier_full() ? NVMTL_POOL_KEEP  : NVMTL_POOL_KEEP_COMPACT; }
+ static size_t g_bar1_bytes; static int g_bar1_off;
+ static int bar1_on(void)
+ {
+@@ -1350,9 +1372,15 @@
+ static int  pool_buffer_create_in(int vram, size_t size, nvk_buffer *out);
+ static int  vpool_on(void);
+ static void pool_buffer_release(nvk_buffer *b);
+-#define NVMTL_BUFPARK_N     32
+-#define NVMTL_BUFPARK_BYTES (256ull << 20)
+-#define NVMTL_BUFPARK_MAX1  (64ull << 20)
++#define NVMTL_BUFPARK_N             32
++#define NVMTL_BUFPARK_N_COMPACT     8u
++#define NVMTL_BUFPARK_BYTES         (256ull << 20)
++#define NVMTL_BUFPARK_BYTES_COMPACT (32ull << 20)
++#define NVMTL_BUFPARK_MAX1          (64ull << 20)
++#define NVMTL_BUFPARK_MAX1_COMPACT  (16ull << 20)
++static inline unsigned nvmtl_bpark_n(void)     { return nvmtl_mem_tier_full() ? NVMTL_BUFPARK_N     : NVMTL_BUFPARK_N_COMPACT; }
++static inline uint64_t nvmtl_bpark_bytes(void) { return nvmtl_mem_tier_full() ? NVMTL_BUFPARK_BYTES : NVMTL_BUFPARK_BYTES_COMPACT; }
++static inline uint64_t nvmtl_bpark_max1(void)  { return nvmtl_mem_tier_full() ? NVMTL_BUFPARK_MAX1  : NVMTL_BUFPARK_MAX1_COMPACT; }
+ static pthread_mutex_t g_bpark_lock = PTHREAD_MUTEX_INITIALIZER;
+ static nvk_buffer g_bpark[NVMTL_BUFPARK_N];
+ static unsigned g_bpark_n;
+@@ -1519,9 +1547,10 @@
+ {
+     if (nvmtl_vk_init()) return -1;
+     memset(out, 0, sizeof *out); out->size = size;
+-    if (host_visible == 2 && size <= NVMTL_POOL_MAX && vpool_on() && pool_buffer_create_in(1, size, out) == 0) return 0;
++    const size_t pool_max = nvmtl_pool_max();
++    if (host_visible == 2 && size <= pool_max && vpool_on() && pool_buffer_create_in(1, size, out) == 0) return 0;
+     memset(out, 0, sizeof *out); out->size = size;
+-    if (host_visible && size <= NVMTL_POOL_MAX && pool_buffer_create(size, out) == 0) return 0;
++    if (host_visible && size <= pool_max && pool_buffer_create(size, out) == 0) return 0;
+     memset(out, 0, sizeof *out); out->size = size;
+     if (bpark_take(size, host_visible, out) == 0) return 0;
+     memset(out, 0, sizeof *out); out->size = size;
+@@ -1537,7 +1566,7 @@
+     int mt = memtype(mr.memoryTypeBits, host_visible
+         ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+     if (mt < 0) { nvlog("vk: no memory type for buffer (host_visible=%d)", host_visible); return -1; }
+-    if (host_visible == 2 && size > NVMTL_POOL_MAX) { int bt = bar1_memtype(mr.memoryTypeBits, mr.size); if (bt >= 0) {
++    if (host_visible == 2 && size > pool_max) { int bt = bar1_memtype(mr.memoryTypeBits, mr.size); if (bt >= 0) {
+         VkMemoryAllocateFlagsInfo bf = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0 };
+         VkMemoryAllocateInfo bi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &bf, mr.size, (uint32_t)bt };
+         VkDeviceMemory bm = VK_NULL_HANDLE; void *bp = NULL;
+@@ -2050,8 +2079,13 @@
+ // unless it is the type's last.  /Library/GPUBundles/.xemtl-no-arena or XEMTL_NO_ARENA=1 at start: one memory per image.
+ typedef struct nvmtl_arena_range { uint64_t off, size; struct nvmtl_arena_range *next; } nvmtl_arena_range;
+ typedef struct nvmtl_arena { VkDeviceMemory mem; uint32_t mt; uint64_t size, live_bytes; unsigned live; nvmtl_arena_range *free; struct nvmtl_arena *next; } nvmtl_arena;
+-#define NVMTL_ARENA_BLOCK (128ull << 20)
+-#define NVMTL_ARENA_MAX (32ull << 20)
++#define NVMTL_ARENA_BLOCK         (128ull << 20)
++#define NVMTL_ARENA_BLOCK_COMPACT (16ull << 20)
++#define NVMTL_ARENA_MAX           (32ull << 20)
++#define NVMTL_ARENA_MAX_COMPACT   (4ull << 20)
++static inline uint64_t nvmtl_arena_block(void)      { return nvmtl_mem_tier_full() ? NVMTL_ARENA_BLOCK : NVMTL_ARENA_BLOCK_COMPACT; }
++static inline uint64_t nvmtl_arena_max(void)        { return nvmtl_mem_tier_full() ? NVMTL_ARENA_MAX   : NVMTL_ARENA_MAX_COMPACT; }
++static inline unsigned nvmtl_arena_empty_keep(void) { return nvmtl_mem_tier_full() ? 1u : 0u; }
+ static nvmtl_arena *g_arenas;
+ static pthread_mutex_t g_arena_mu = PTHREAD_MUTEX_INITIALIZER;
+ static uint64_t g_arena_allocs, g_arena_frees, g_arena_blocks_made, g_arena_blocks_freed, g_arena_misses;
+@@ -2061,8 +2095,10 @@
+     if (on < 0) {
+         const char *e = getenv("XEMTL_NO_ARENA");
+         on = !(e && e[0] == '1') && access("/Library/GPUBundles/.xemtl-no-arena", F_OK) != 0;
+-        nvlog("arena: image memory %s (%llu MiB blocks, images up to %llu MiB)", on ? "SUBALLOCATED" : "one allocation per image (switched off)",
+-              NVMTL_ARENA_BLOCK >> 20, NVMTL_ARENA_MAX >> 20);
++        nvlog("arena: image memory %s (%llu MiB blocks, images up to %llu MiB, empty_keep=%u)",
++              on ? "SUBALLOCATED" : "one allocation per image (switched off)",
++              (unsigned long long)(nvmtl_arena_block() >> 20), (unsigned long long)(nvmtl_arena_max() >> 20),
++              nvmtl_arena_empty_keep());
+     }
+     return on;
+ }
+@@ -2108,7 +2144,7 @@
+ // 0 and *ar, *off set: the image takes that range of that block (bound at *off to (*ar)->mem); -1: allocate it alone
+ static int nvmtl_arena_alloc(const VkMemoryRequirements *mr, nvmtl_arena **ar, uint64_t *off)
+ {
+-    if (!nvmtl_arena_on() || mr->size > NVMTL_ARENA_MAX || !mr->size) return -1;
++    if (!nvmtl_arena_on() || mr->size > nvmtl_arena_max() || !mr->size) return -1;
+     const int mt = memtype(mr->memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+     if (mt < 0) return -1;
+     const uint64_t align = mr->alignment ? mr->alignment : 1;
+@@ -2124,10 +2160,11 @@
+     nvmtl_arena *a = calloc(1, sizeof *a);
+     nvmtl_arena_range *r = malloc(sizeof *r);
+     if (!a || !r) { free(a); free(r); return -1; }
+-    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, NVMTL_ARENA_BLOCK, (uint32_t)mt };
+-    if (nvmtl_vk_vram_wall(NVMTL_ARENA_BLOCK, NULL, NULL, NULL, NULL) || pvkAllocateMemory(g_dev, &mai, NULL, &a->mem) != VK_SUCCESS) {
++    const uint64_t block_sz = nvmtl_arena_block();
++    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, block_sz, (uint32_t)mt };
++    if (nvmtl_vk_vram_wall(block_sz, NULL, NULL, NULL, NULL) || pvkAllocateMemory(g_dev, &mai, NULL, &a->mem) != VK_SUCCESS) {
+         free(a); free(r); g_arena_misses++; return -1; }
+-    a->mt = (uint32_t)mt; a->size = NVMTL_ARENA_BLOCK; r->off = 0; r->size = NVMTL_ARENA_BLOCK; r->next = NULL; a->free = r;
++    a->mt = (uint32_t)mt; a->size = block_sz; r->off = 0; r->size = block_sz; r->next = NULL; a->free = r;
+     pthread_mutex_lock(&g_arena_mu);
+     const uint64_t at = nvmtl_arena_take_locked(a, mr->size, align);
+     a->next = g_arenas; g_arenas = a; g_arena_blocks_made++;
+@@ -2144,10 +2181,10 @@
+     VkDeviceMemory drop = VK_NULL_HANDLE;
+     pthread_mutex_lock(&g_arena_mu);
+     nvmtl_arena_give_locked(a, off, size); g_arena_frees++;
+-    if (!a->live) {   // empty: keep at most one warm empty reserve block of each type so Stage Manager bursts do not churn 128 MiB shmem allocations
++    if (!a->live) {   // empty: WindowServer keeps 1 warm reserve block for Stage Manager; compact clients free immediately
+         unsigned emptySame = 0;
+         for (nvmtl_arena *b = g_arenas; b; b = b->next) if (b->mt == a->mt && !b->live) emptySame++;
+-        if (emptySame > 1) {
++        if (emptySame > nvmtl_arena_empty_keep()) {
+             for (nvmtl_arena **pp = &g_arenas; *pp; pp = &(*pp)->next) if (*pp == a) { *pp = a->next; break; }
+             drop = a->mem; g_arena_blocks_freed++;
+             for (nvmtl_arena_range *r = a->free, *n; r; r = n) { n = r->next; free(r); }
+@@ -7764,14 +7801,16 @@
+ void nvmtl_vk_buffer_retire(nvk_buffer *b)
+ {
+     if (g_state != 1 || !b || !b->buf) return;
+-    if (!bpark_on() || b->pool || b->placed || b->imported || b->moff || !b->mem || !b->alloc || b->alloc > NVMTL_BUFPARK_MAX1) {
++    const unsigned bpark_n = nvmtl_bpark_n();
++    const uint64_t bpark_bytes = nvmtl_bpark_bytes();
++    if (!bpark_on() || b->pool || b->placed || b->imported || b->moff || !b->mem || !b->alloc || b->alloc > nvmtl_bpark_max1()) {
+         nvmtl_vk_buffer_destroy(b); return; }
+     nvmtl_vk_xres_unmark_mem(b->mem);   // clear explicit residency before parking for internal reuse
+     const uint64_t t0 = nvmtl_perf_now();
+     const size_t n = b->size;
+     nvk_buffer ev[NVMTL_BUFPARK_N + 1]; unsigned nev = 0;
+     pthread_mutex_lock(&g_bpark_lock);
+-    while (g_bpark_n && (g_bpark_n >= NVMTL_BUFPARK_N || g_bpark_bytes + b->alloc > NVMTL_BUFPARK_BYTES)) {
++    while (g_bpark_n && (g_bpark_n >= bpark_n || g_bpark_bytes + b->alloc > bpark_bytes)) {
+         ev[nev++] = g_bpark[0]; g_bpark_bytes -= g_bpark[0].alloc;
+         memmove(&g_bpark[0], &g_bpark[1], (g_bpark_n - 1) * sizeof g_bpark[0]); g_bpark_n--; }
+     g_bpark[g_bpark_n++] = *b; g_bpark_bytes += b->alloc;
+@@ -10022,7 +10061,7 @@
+     for (; blk; blk = blk->next) if (pool_block_take(blk, len, &off)) { got = 1; break; }
+     if (!got) {
+         pool_block *nb = calloc(1, sizeof *nb);
+-        if (!nb || (vram ? vpool_heap_create(NVMTL_VPOOL_BLOCK, &nb->heap) : nvmtl_vk_heap_create(NVMTL_POOL_BLOCK, 1, &nb->heap))) { free(nb); pthread_mutex_unlock(&g_pool_lock); return -1; }
++        if (!nb || (vram ? vpool_heap_create(NVMTL_VPOOL_BLOCK, &nb->heap) : nvmtl_vk_heap_create(nvmtl_pool_block(), 1, &nb->heap))) { free(nb); pthread_mutex_unlock(&g_pool_lock); return -1; }
+         nb->vram = vram; nb->next = *head; *head = nb; g_pool_blocks++; if (vram) g_vpool_blocks++;
+         nvlog("buffer pool: block #%llu mapped (%zu MiB, %s; %llu VRAM blocks, memory type %u); %llu pooled buffers live in %llu bytes of ranges",
+               (unsigned long long)g_pool_blocks, nb->heap.size >> 20, pool_place_why(vram), (unsigned long long)g_vpool_blocks,
+@@ -10053,7 +10092,7 @@
+     if (!blk->nlive) {
+         pool_block **head = blk->vram ? &g_vpool : &g_pool;
+         uint32_t empties = 0; for (pool_block *p = *head; p; p = p->next) if (!p->nlive) empties++;
+-        if (empties > NVMTL_POOL_KEEP) {
++        if (empties > nvmtl_pool_keep()) {
+             pool_block **pp = head; while (*pp && *pp != blk) pp = &(*pp)->next;
+             if (*pp) { *pp = blk->next; const size_t hs = blk->heap.size; const int v = blk->vram;
+                 nvmtl_vk_heap_destroy(&blk->heap); free(blk->fr); free(blk); g_pool_blocks--;
