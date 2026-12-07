@@ -218,6 +218,10 @@
         {
           "file": "patches/graphics/0033-xemtl-intelxe-videotoolbox-registration.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0034-xegfxdisplay-b1-probe-sync.patch",
+          "status": "production"
         }
       ]
     }

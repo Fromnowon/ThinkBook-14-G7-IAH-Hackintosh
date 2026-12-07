@@ -1,0 +1,100 @@
+--- a/src/XeGfxDisplay.cpp
++++ b/src/XeGfxDisplay.cpp
+@@ -3020,6 +3020,8 @@
+     volatile SInt32 fPending = -1;
+     volatile bool fBlanked = false;
+     SInt32 fLevel = 100;
++    IODisplay *fDisplay = nullptr;  /* non-owning; updated by setDisplay() */
++    void syncParam(const OSSymbol *otherKey, SInt32 val);
+     static void applyFire(thread_call_param_t me, thread_call_param_t);
+ public:
+     static XeGfxBacklightHandler *with(XeGfxKmsBacklightFn fn, void *ctx, uint32_t level);
+@@ -3053,6 +3055,7 @@
+ void
+ XeGfxBacklightHandler::free()
+ {
++    fDisplay = nullptr;
+     if (fApply) {
+         thread_call_cancel(fApply);
+         while (!thread_call_free(fApply)) { thread_call_cancel(fApply); IOSleep(1); }
+@@ -3061,38 +3064,76 @@
+     IODisplayParameterHandler::free();
+ }
+ 
++void
++XeGfxBacklightHandler::syncParam(const OSSymbol *otherKey, SInt32 val)
++{
++    if (!fDisplay || !otherKey) return;
++    OSObject *obj = fDisplay->copyProperty(gIODisplayParametersKey);
++    OSDictionary *root = OSDynamicCast(OSDictionary, obj);
++    if (root)
++        IODisplay::setParameter(root, otherKey, val);
++    OSSafeReleaseNULL(obj);
++}
++
+ /* the display may have no IODisplayParameters yet; IODisplay::setProperties() only accepts parameters listed there */
+ bool
+ XeGfxBacklightHandler::setDisplay(IODisplay *display)
+ {
++    fDisplay = display;
+     if (!display) return false;
+     OSObject *old = display->copyProperty(gIODisplayParametersKey);
+     OSDictionary *cur = OSDynamicCast(OSDictionary, old);
+-    OSDictionary *params = cur ? OSDictionary::withDictionary(cur) : OSDictionary::withCapacity(2);
++    OSDictionary *params = cur ? OSDictionary::withDictionary(cur) : OSDictionary::withCapacity(4);
+     OSSafeReleaseNULL(old);
+     if (!params) return false;
+     IODisplay::addParameter(params, gIODisplayBrightnessKey, 0, 100);
+     IODisplay::setParameter(params, gIODisplayBrightnessKey, fLevel);
+     IODisplay::addParameter(params, gIODisplayLinearBrightnessKey, 0, 100);
+     IODisplay::setParameter(params, gIODisplayLinearBrightnessKey, fLevel);
++    if (gIODisplayBrightnessProbeKey) {
++        IODisplay::addParameter(params, gIODisplayBrightnessProbeKey, 0, 100);
++        IODisplay::setParameter(params, gIODisplayBrightnessProbeKey, fLevel);
++    }
++    if (gIODisplayLinearBrightnessProbeKey) {
++        IODisplay::addParameter(params, gIODisplayLinearBrightnessProbeKey, 0, 100);
++        IODisplay::setParameter(params, gIODisplayLinearBrightnessProbeKey, fLevel);
++    }
+     display->setProperty(gIODisplayParametersKey, params);
+     params->release();
+-    XLOG("B1: brightness parameters on %s, panel at %d%%", display->getName(), (int)fLevel);
++    XLOG("B1: brightness parameters on %s, panel at %d%% (with probe)", display->getName(), (int)fLevel);
+     return true;
+ }
+ 
+ bool
+ XeGfxBacklightHandler::doIntegerSet(OSDictionary *params, const OSSymbol *paramName, UInt32 value)
+ {
++    /* Pure curve conversion probe used by CoreDisplay::GetUserBrightness /
++     * RefreshUserBrightness: linear-brightness-probe <-> brightness-probe (1:1
++     * on this 0..100 panel). Never touch panel hardware or user-pref NVRAM. */
++    if ((gIODisplayLinearBrightnessProbeKey && paramName == gIODisplayLinearBrightnessProbeKey) ||
++        (gIODisplayBrightnessProbeKey && paramName == gIODisplayBrightnessProbeKey)) {
++        SInt32 clamped = value > 100 ? 100 : (SInt32)value;
++        const OSSymbol *peer = (paramName == gIODisplayLinearBrightnessProbeKey)
++            ? gIODisplayBrightnessProbeKey
++            : gIODisplayLinearBrightnessProbeKey;
++        syncParam(peer, clamped);
++        return true;
++    }
+     if (paramName != gIODisplayBrightnessKey && paramName != gIODisplayLinearBrightnessKey) return false;
+     SInt32 clamped = value > 100 ? 100 : (SInt32)value;
+     /* On this panel the slider/Fn keys update linear-brightness. setForKey
+      * supplies the leaf {value,min,max}; PM/fade writes are not user prefs. */
+-    if (!fBlanked && paramName == gIODisplayLinearBrightnessKey && params &&
+-        params->getObject("value") && value <= 100) {
++    const bool isUserSet = !fBlanked && params && params->getObject("value") && value <= 100;
++    if (isUserSet && paramName == gIODisplayLinearBrightnessKey) {
+         XeGfxFramebuffer *fb = OSDynamicCast(XeGfxFramebuffer, getProvider());
+         if (fb) fb->rememberUserBacklight(clamped < kXeGfxMinBacklight ? kXeGfxMinBacklight : clamped);
+     }
++    if (isUserSet) {
++        const OSSymbol *peer = (paramName == gIODisplayLinearBrightnessKey)
++            ? gIODisplayBrightnessKey
++            : gIODisplayLinearBrightnessKey;
++        syncParam(peer, clamped);
++    }
+     if (fBlanked) {
+         if (clamped >= kXeGfxMinBacklight)
+             fLevel = clamped;
