@@ -1,0 +1,511 @@
+Subject: [PATCH 0036] XeMTLDriver: guard Tile4/CCS scanout tables against recycled IOSurfaceIDs, fix retire verdict order, and unmark xres on bpark
+
+Fixes occasional partial-window Tile4/linear checkerboard corruption (such as
+horizontal compositor strips in Chromium/Electron apps) and two latent
+use-after-recycle hazards in XeMTLDriver (v28-tile4idfix):
+
+1. Recycled IOSurfaceID Tile4/CCS misclassification guard:
+   - Key g_t4_scan[8] and g_t4_content[32] by (id, w, h, row) under mutexes
+     instead of bare uint32_t IOSurfaceID, recording surface geometry via
+     nvmtl_vk_tile4_note_dim() before kernel marks and never overwriting an
+     existing scanout slot's geometry on stale kernel replies.
+   - Require MTLTextureUsageRenderTarget, h >= 600, and (h & 31) == 0 in
+     nvmtl_tile4_want() and CCS promotion to prevent non-aligned surfaces from
+     triggering repeated Tile4 overrun refusals.
+   - Never consult stale g_t4_content or perform in-place Tile4 relayout on
+     read-only IOSurface wrappers; check live same-IOSurfaceRef roots via
+     nvmtl_roots_has_tile4() instead.
+2. Command buffer retire ordering (nvmtl_cmd_retire):
+   - Hoist nvmtl_keep_verdict(c->wseq) before framebuffer/view destruction,
+     timing pool return, and global descriptor recycling so resources are
+     retained when keep < 0.
+3. Explicit residency cleanup on buffer park (nvmtl_vk_buffer_retire):
+   - Add nvmtl_vk_xres_unmark_mem() and clear xemtl_explicit before parking a
+     buffer in g_bpark so internal callers reusing parked buffers are never
+     omitted from ANV execbuffer BO lists.
+---
+--- a/plugin/nvmtl_vk.h
++++ b/plugin/nvmtl_vk.h
+@@ -126,6 +126,7 @@
+ int  nvmtl_vk_buffer_import_host(void *ptr, size_t size, nvk_buffer *out);
+ int  nvmtl_vk_xres_buf_on(void);
+ void nvmtl_vk_xres_mark_mem(void *mem);
++void nvmtl_vk_xres_unmark_mem(void *mem);
+ void nvmtl_vk_cmd_use_mem(nvk_cmdbuf *c, void *mem);
+ void nvmtl_vk_cmd_use_import(nvk_cmdbuf *c, const nvk_buffer *b);
+ int  nvmtl_range_is_readonly(const void *ptr, size_t size);
+@@ -400,8 +401,11 @@
+ /* <wtl> §37.30: selector 13, one numbered mark per command buffer; 1 when the accelerator took it (*seq_out: the new
+  * mark's number for op 1), 0 when it has no selector 13 (use mark2) */
+ int nvmtl_vk_surface_gpu_mark3(uint32_t surfaceID, int op, int tile4, uint32_t seq, uint32_t *seq_out);
++void nvmtl_vk_tile4_note_dim(uint32_t surfaceID, uint32_t w, uint32_t h, uint32_t row);
+ int nvmtl_vk_tile4_scanout(uint32_t surfaceID);
++int nvmtl_vk_tile4_scanout_dim(uint32_t surfaceID, uint32_t w, uint32_t h, uint32_t row);
+ int nvmtl_vk_is_scanout(uint32_t surfaceID);
++int nvmtl_vk_is_scanout_dim(uint32_t surfaceID, uint32_t w, uint32_t h, uint32_t row);
+ int nvmtl_vk_po_on(void);
+ int nvmtl_vk_po_current(uint32_t surfaceID);
+ uint64_t nvmtl_vk_po_wait(uint32_t timeoutMs);
+@@ -412,7 +416,9 @@
+ int nvmtl_vk_image_create_ccs(uint32_t surfaceID, uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int stex, nvk_image *out);
+ // </wtl>
+ int nvmtl_vk_tile4_content(uint32_t surfaceID);
++int nvmtl_vk_tile4_content_dim(uint32_t surfaceID, uint32_t w, uint32_t h, uint32_t row);
+ void nvmtl_vk_tile4_content_set(uint32_t surfaceID, int tile4);
++void nvmtl_vk_tile4_content_set_dim(uint32_t surfaceID, uint32_t w, uint32_t h, uint32_t row, int tile4);
+ int nvmtl_vk_image_create_buffer_alias_tile4(uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int a8, int storage, int render,
+                                        const nvk_buffer *b, size_t offset, size_t row_pitch, nvk_image *out);
+ int nvmtl_vk_accel_surface_wait(void);
+--- a/plugin/nvmtl_vk.c
++++ b/plugin/nvmtl_vk.c
+@@ -2427,20 +2427,54 @@
+ // leaves everything linear.  /private/tmp/xemtl-no-tile4 (checked every second) or XEMTL_NO_TILE4 keep it linear too.
+ static _Atomic int g_t4_sel;        // 0 untried, 1 selector 2 answers, -1 it does not
+ static _Atomic int g_t4_on;
+-static _Atomic uint32_t g_t4_scan[8];
+-static _Atomic unsigned g_t4_scan_next;
++typedef struct { uint32_t id, w, h, row; } nvmtl_t4_dim_ent;
++static pthread_mutex_t g_t4_mu = PTHREAD_MUTEX_INITIALIZER;
++static nvmtl_t4_dim_ent g_t4_scan[8];
++static unsigned g_t4_scan_next;
++static nvmtl_t4_dim_ent g_t4_hint[16];
++static unsigned g_t4_hint_next;
++void nvmtl_vk_tile4_note_dim(uint32_t surfaceID, uint32_t w, uint32_t h, uint32_t row)
++{
++    if (!surfaceID || !w || !h || !row) return;
++    pthread_mutex_lock(&g_t4_mu);
++    for (unsigned i = 0; i < 16; i++) {
++        if (g_t4_hint[i].id == surfaceID) {
++            g_t4_hint[i].w = w; g_t4_hint[i].h = h; g_t4_hint[i].row = row;
++            pthread_mutex_unlock(&g_t4_mu);
++            return;
++        }
++    }
++    const unsigned idx = g_t4_hint_next++ & 15u;
++    g_t4_hint[idx] = (nvmtl_t4_dim_ent){ surfaceID, w, h, row };
++    pthread_mutex_unlock(&g_t4_mu);
++}
+ static void nvmtl_t4_reply(uint32_t surfaceID, uint64_t out)
+ {
+     if (atomic_exchange(&g_t4_sel, 1) != 1) nvlog("Tile4: the accelerator takes layout marks (selector 2), scanout Tile4 %s", (out & 2) ? "on" : "off");
+     atomic_store(&g_t4_on, (out & 2) ? 1 : 0);
+     { extern _Atomic int g_ccs_on; atomic_store(&g_ccs_on, (out & 4) ? 1 : 0); }   // <wtl> §37.14
+     if ((out & 1) && surfaceID) {
++        int added = 0;
++        uint32_t hw = 0, hh = 0, hrow = 0;
++        pthread_mutex_lock(&g_t4_mu);
+         int known = 0;
+-        for (unsigned i = 0; i < 8; i++) if (atomic_load(&g_t4_scan[i]) == surfaceID) { known = 1; break; }
++        for (unsigned i = 0; i < 8; i++) {
++            if (g_t4_scan[i].id == surfaceID) { known = 1; break; }
++        }
+         if (!known) {
+-            atomic_store(&g_t4_scan[atomic_fetch_add(&g_t4_scan_next, 1) & 7], surfaceID);
+-            nvlog("Tile4: surface %u is a scanout surface", surfaceID);
++            for (unsigned i = 0; i < 16; i++) {
++                if (g_t4_hint[i].id == surfaceID) {
++                    hw = g_t4_hint[i].w; hh = g_t4_hint[i].h; hrow = g_t4_hint[i].row;
++                    break;
++                }
++            }
++            if (hw >= 1024 && hh >= 600 && (hh & 31u) == 0 && hrow == hw * 4u && (hrow & 127u) == 0) {
++                g_t4_scan[g_t4_scan_next++ & 7u] = (nvmtl_t4_dim_ent){ surfaceID, hw, hh, hrow };
++                added = 1;
++            }
+         }
++        pthread_mutex_unlock(&g_t4_mu);
++        if (added) nvlog("Tile4: surface %u (%ux%u pitch %u) is a scanout surface", surfaceID, hw, hh, hrow);
+     }
+ }
+ static _Atomic int g_seq_sel;   // <wtl> §37.30: 0 untried, 1 selector 13 answers, -1 it does not
+@@ -2476,8 +2510,7 @@
+     }
+     return pending == 2 ? 0 : nvmtl_nmx_surface_mark(surfaceID, pending == 1);
+ }
+-// 1 when surface id is a scanout surface to draw Tile4 now
+-int nvmtl_vk_tile4_scanout(uint32_t id)
++static int nvmtl_t4_scanout_enabled(void)
+ {
+     static _Atomic uint64_t checked; static _Atomic int off;
+     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+@@ -2485,16 +2518,45 @@
+         atomic_store(&off, getenv("XEMTL_NO_TILE4") != NULL || access("/private/tmp/xemtl-no-tile4", F_OK) == 0);
+         atomic_store(&checked, now);
+     }
+-    if (!id || atomic_load(&off) || atomic_load(&g_t4_sel) != 1 || !atomic_load(&g_t4_on)) return 0;
+-    for (unsigned i = 0; i < 8; i++) if (atomic_load(&g_t4_scan[i]) == id) return 1;
+-    return 0;
++    return !atomic_load(&off) && atomic_load(&g_t4_sel) == 1 && atomic_load(&g_t4_on);
+ }
+-// 1 when the accelerator reported surface id flipped lately, whether or not Tile4 scanout is on
++// 1 when surface (id, w, h, row) is a known scanout surface
++int nvmtl_vk_is_scanout_dim(uint32_t id, uint32_t w, uint32_t h, uint32_t row)
++{
++    if (!id || !w || !h || !row) return 0;
++    int hit = 0;
++    pthread_mutex_lock(&g_t4_mu);
++    for (unsigned i = 0; i < 8; i++) {
++        if (g_t4_scan[i].id == id && g_t4_scan[i].w == w && g_t4_scan[i].h == h && g_t4_scan[i].row == row) {
++            hit = 1; break;
++        }
++    }
++    pthread_mutex_unlock(&g_t4_mu);
++    return hit;
++}
++int nvmtl_vk_tile4_scanout_dim(uint32_t id, uint32_t w, uint32_t h, uint32_t row)
++{
++    if (!nvmtl_t4_scanout_enabled()) return 0;
++    return nvmtl_vk_is_scanout_dim(id, w, h, row);
++}
++// Legacy bare-ID wrappers kept for symbol compatibility; prefer *_dim everywhere.
++int nvmtl_vk_tile4_scanout(uint32_t id)
++{
++    if (!id || !nvmtl_t4_scanout_enabled()) return 0;
++    int hit = 0;
++    pthread_mutex_lock(&g_t4_mu);
++    for (unsigned i = 0; i < 8; i++) if (g_t4_scan[i].id == id) { hit = 1; break; }
++    pthread_mutex_unlock(&g_t4_mu);
++    return hit;
++}
+ int nvmtl_vk_is_scanout(uint32_t id)
+ {
+     if (!id) return 0;
+-    for (unsigned i = 0; i < 8; i++) if (atomic_load(&g_t4_scan[i]) == id) return 1;
+-    return 0;
++    int hit = 0;
++    pthread_mutex_lock(&g_t4_mu);
++    for (unsigned i = 0; i < 8; i++) if (g_t4_scan[i].id == id) { hit = 1; break; }
++    pthread_mutex_unlock(&g_t4_mu);
++    return hit;
+ }
+ // §36.12 page-off (native-display docs/36-APPLE-INTEL-DRIVER.md): WindowServer's full-size surfaces are drawn into a
+ // private Tile4 copy; their own pages stay linear and are brought up to date only when the CPU locks them or the
+@@ -2720,21 +2782,61 @@
+     });
+ }
+ // </wtl>
+-// the layout each surface's content is in now (Tile4 1), as this process last drew or re-laid it out; 32 entries
+-static _Atomic uint32_t g_t4_content_id[32];
+-static _Atomic int g_t4_content_t4[32];
++// the layout each surface's content is in now (Tile4 1), keyed by (id, w, h, row) so recycled IOSurfaceIDs never inherit Tile4
++typedef struct { uint32_t id, w, h, row; int tile4; } nvmtl_t4_content_ent;
++static pthread_mutex_t g_t4_content_mu = PTHREAD_MUTEX_INITIALIZER;
++static nvmtl_t4_content_ent g_t4_content[32];
++static unsigned g_t4_content_next;
++int nvmtl_vk_tile4_content_dim(uint32_t id, uint32_t w, uint32_t h, uint32_t row)
++{
++    if (!id || !w || !h || !row) return 0;
++    int res = 0;
++    pthread_mutex_lock(&g_t4_content_mu);
++    for (unsigned i = 0; i < 32; i++) {
++        if (g_t4_content[i].id == id) {
++            if (g_t4_content[i].w == w && g_t4_content[i].h == h && g_t4_content[i].row == row) {
++                res = g_t4_content[i].tile4;
++            } else {
++                // IOSurfaceID was recycled with different geometry: invalidate stale entry
++                g_t4_content[i] = (nvmtl_t4_content_ent){ 0, 0, 0, 0, 0 };
++            }
++            break;
++        }
++    }
++    pthread_mutex_unlock(&g_t4_content_mu);
++    return res;
++}
++void nvmtl_vk_tile4_content_set_dim(uint32_t id, uint32_t w, uint32_t h, uint32_t row, int tile4)
++{
++    if (!id) return;
++    pthread_mutex_lock(&g_t4_content_mu);
++    int free_idx = -1;
++    for (unsigned i = 0; i < 32; i++) {
++        if (g_t4_content[i].id == id) {
++            if (!tile4) g_t4_content[i] = (nvmtl_t4_content_ent){ 0, 0, 0, 0, 0 };
++            else g_t4_content[i] = (nvmtl_t4_content_ent){ id, w, h, row, tile4 };
++            pthread_mutex_unlock(&g_t4_content_mu);
++            return;
++        }
++        if (free_idx < 0 && g_t4_content[i].id == 0) free_idx = (int)i;
++    }
++    if (!tile4) { pthread_mutex_unlock(&g_t4_content_mu); return; }
++    const unsigned idx = free_idx >= 0 ? (unsigned)free_idx : (g_t4_content_next++ & 31u);
++    g_t4_content[idx] = (nvmtl_t4_content_ent){ id, w, h, row, tile4 };
++    pthread_mutex_unlock(&g_t4_content_mu);
++}
+ int nvmtl_vk_tile4_content(uint32_t id)
+ {
+-    for (unsigned i = 0; i < 32; i++) if (atomic_load(&g_t4_content_id[i]) == id) return atomic_load(&g_t4_content_t4[i]);
+-    return 0;
++    if (!id) return 0;
++    int res = 0;
++    pthread_mutex_lock(&g_t4_content_mu);
++    for (unsigned i = 0; i < 32; i++) if (g_t4_content[i].id == id) { res = g_t4_content[i].tile4; break; }
++    pthread_mutex_unlock(&g_t4_content_mu);
++    return res;
+ }
+ void nvmtl_vk_tile4_content_set(uint32_t id, int tile4)
+ {
+-    static _Atomic unsigned next;
+-    for (unsigned i = 0; i < 32; i++) if (atomic_load(&g_t4_content_id[i]) == id) { atomic_store(&g_t4_content_t4[i], tile4); return; }
+-    if (!tile4) return;	// linear is what an unknown surface is in
+-    const unsigned i = atomic_fetch_add(&next, 1) & 31;
+-    atomic_store(&g_t4_content_t4[i], tile4); atomic_store(&g_t4_content_id[i], id);
++    nvmtl_vk_tile4_content_set_dim(id, 0, 0, 0, tile4);
+ }
+ // </wtl>
+ /* 1 when NVAccel publishes NVAccelSurfaceWait: its page-off waits for a surface WindowServer's GPU is still writing */
+@@ -7262,17 +7364,22 @@
+ 
+ static void nvmtl_cmd_retire(nvk_cmdbuf *c)
+ {
++    const int keep = nvmtl_keep_verdict(c->wseq);
+     nvmtl_counter_retire(c);
+     nvmtl_vk_cmd_retire_occlusion(c);
+     if (c->timing_pool) {
+-        nvmtl_tspool_push((VkQueryPool)c->timing_pool);
++        if (keep >= 0) nvmtl_tspool_push((VkQueryPool)c->timing_pool);
+         c->timing_pool = NULL;
+     }
+-    for (unsigned i = 0; i < c->nfb; i++) pvkDestroyFramebuffer(g_dev, (VkFramebuffer)c->fbs[i], NULL);
++    if (keep >= 0) {
++        for (unsigned i = 0; i < c->nfb; i++) pvkDestroyFramebuffer(g_dev, (VkFramebuffer)c->fbs[i], NULL);
++    }
+     free(c->fbs); c->fbs = NULL; c->nfb = c->capfb = 0; c->fb = NULL;
+-    for (unsigned i = 0; i < c->nrv; i++) pvkDestroyImageView(g_dev, (VkImageView)c->rvs[i], NULL);
++    if (keep >= 0) {
++        for (unsigned i = 0; i < c->nrv; i++) pvkDestroyImageView(g_dev, (VkImageView)c->rvs[i], NULL);
++    }
+     free(c->rvs); c->rvs = NULL; c->nrv = c->caprv = 0;
+-    if (c->ndcache || c->nsets) {
++    if (keep >= 0 && (c->ndcache || c->nsets)) {
+         pthread_mutex_lock(&g_desc_lock);
+         for (unsigned i = 0; i < c->ndcache; i++) {
+             if (g_ndesc_recycle < NVMTL_DESC_RECYCLE_CAP) g_desc_recycle[g_ndesc_recycle++] = c->dcache[i];
+@@ -7298,12 +7405,13 @@
+         }
+         if (nrun) { pvkFreeDescriptorSets(g_dev, run_pool, nrun, run); nvmtl_desc_mark_pool_free_locked(run_pool); }
+         pthread_mutex_unlock(&g_desc_lock);
++    } else {
++        c->ndcache = 0;
+     }
+     free(c->sets); c->sets = NULL; c->nsets = c->capsets = 0; c->nobind = 0; c->skipped = 0;
+     c->fetch_last_set = NULL;   // <wtl> freed with the sets above
+     nvmtl_bindtable_free((nvmtl_bindtable *)c->table); c->table = NULL;
+     nvmtl_address_page *page = c->address_pages;
+-    const int keep = nvmtl_keep_verdict(c->wseq);
+     while (page) { nvmtl_address_page *next = page->next;
+         if (keep >= 0 && !(keep > 0 && nvmtl_keep_page_push(page))) { nvmtl_vk_buffer_destroy(&page->buffer); free(page); }
+         page = next; }
+@@ -7658,6 +7766,7 @@
+     if (g_state != 1 || !b || !b->buf) return;
+     if (!bpark_on() || b->pool || b->placed || b->imported || b->moff || !b->mem || !b->alloc || b->alloc > NVMTL_BUFPARK_MAX1) {
+         nvmtl_vk_buffer_destroy(b); return; }
++    nvmtl_vk_xres_unmark_mem(b->mem);   // clear explicit residency before parking for internal reuse
+     const uint64_t t0 = nvmtl_perf_now();
+     const size_t n = b->size;
+     nvk_buffer ev[NVMTL_BUFPARK_N + 1]; unsigned nev = 0;
+@@ -8143,6 +8252,10 @@
+ void nvmtl_vk_xres_mark_mem(void *mem)
+ {
+     if (mem && nvmtl_xres_on()) p_anv_xres_mark((VkDeviceMemory)mem, 1);
++}
++void nvmtl_vk_xres_unmark_mem(void *mem)
++{
++    if (mem && nvmtl_xres_on()) p_anv_xres_mark((VkDeviceMemory)mem, 0);
+ }
+ void nvmtl_vk_cmd_use_mem(nvk_cmdbuf *c, void *mem)
+ {
+--- a/plugin/NVMTLObjects.m
++++ b/plugin/NVMTLObjects.m
+@@ -1679,6 +1679,16 @@
+     for (XeMTLTexture *r in set) if (r != except) n++;
+     pthread_mutex_unlock(&g_po_mu);
+     return n;
++}
++int nvmtl_roots_has_tile4(IOSurfaceRef s)
++{
++    if (!s) return 0;
++    int hit = 0;
++    pthread_mutex_lock(&g_po_mu);
++    NSHashTable *set = g_surf_roots ? [g_surf_roots objectForKey:[NSValue valueWithPointer:s]] : nil;
++    for (XeMTLTexture *r in set) if (r->_hostImg && r->_tile4) { hit = 1; break; }
++    pthread_mutex_unlock(&g_po_mu);
++    return hit;
+ }
+ static void *nvmtl_po_service(void *arg)
+ {
+--- a/plugin/XeMTLDevice.m
++++ b/plugin/XeMTLDevice.m
+@@ -1241,15 +1241,16 @@
+ // <wtl> §32.16 Tile4 scanout: which layout a texture over WindowServer's surface should have.  A scanout surface (the
+ // accelerator flipped it lately) that fills a whole BGRA8 surface with 128-byte-aligned rows is drawn Tile4 into its own
+ // pages: a linear render target costs ANV 8-13x the GPU time (tools/rt-bench.c).  Everything else stays linear.
+-static int nvmtl_tile4_want(IOSurfaceRef surf, NSUInteger plane, size_t w, size_t h, uint32_t vkf)
++static int nvmtl_tile4_want(IOSurfaceRef surf, NSUInteger plane, size_t w, size_t h, uint32_t vkf, NSUInteger usage)
+ {
+     static int ws = -1;
+     if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer");
+     if (!ws || !surf || plane != 0 || IOSurfaceGetPlaneCount(surf) > 1 || !nvmtl_vk_surface_host_on()) return 0;
++    if (!(usage & MTLTextureUsageRenderTarget)) return 0;
+     if (vkf != VK_FORMAT_B8G8R8A8_UNORM && vkf != VK_FORMAT_B8G8R8A8_SRGB) return 0;
+     const size_t row = IOSurfaceGetBytesPerRow(surf);
+-    if (w != IOSurfaceGetWidth(surf) || h != IOSurfaceGetHeight(surf) || row != w * 4 || row % 128 || w < 1024) return 0;
+-    return nvmtl_vk_tile4_scanout(IOSurfaceGetID(surf));
++    if (w != IOSurfaceGetWidth(surf) || h != IOSurfaceGetHeight(surf) || row != w * 4 || (row & 127u) || w < 1024 || h < 600 || (h & 31u)) return 0;
++    return nvmtl_vk_tile4_scanout_dim(IOSurfaceGetID(surf), (uint32_t)w, (uint32_t)h, (uint32_t)row);
+ }
+ extern int nvmtl_tile4_relayout(id<MTLDevice> dev, XeMTLTexture *from, XeMTLTexture *to);
+ // §36.12 page-off (docs/36-APPLE-INTEL-DRIVER.md): a full-size BGRA8 surface WindowServer draws into, that is not a
+@@ -1280,7 +1281,7 @@
+     if (!(usage & MTLTextureUsageRenderTarget)) { nvmtl_po_diag_inc(3); return 0; }
+     if (vkf != VK_FORMAT_B8G8R8A8_UNORM && vkf != VK_FORMAT_B8G8R8A8_SRGB) { nvmtl_po_diag_inc(8); return 0; }
+     if (w != IOSurfaceGetWidth(surf) || h != IOSurfaceGetHeight(surf) || IOSurfaceGetBytesPerRow(surf) < w * 4) { nvmtl_po_diag_inc(7); return 0; }
+-    if (nvmtl_vk_is_scanout(IOSurfaceGetID(surf))) { nvmtl_po_diag_inc(9); return 0; }
++    if (nvmtl_vk_is_scanout_dim(IOSurfaceGetID(surf), (uint32_t)w, (uint32_t)h, (uint32_t)IOSurfaceGetBytesPerRow(surf))) { nvmtl_po_diag_inc(9); return 0; }
+     if (nvmtl_po_denied(surf)) { nvmtl_po_diag_inc(4); return 0; }
+     if (nvmtl_po_no_eager(surf)) { nvmtl_po_diag_inc(5); return 0; }
+     return 1;
+@@ -1288,6 +1289,7 @@
+ void nvmtl_po_register(XeMTLTexture *t);
+ void nvmtl_roots_add(XeMTLTexture *t);
+ int nvmtl_roots_others(IOSurfaceRef s, XeMTLTexture *except);
++int nvmtl_roots_has_tile4(IOSurfaceRef s);
+ void nvmtl_po_demote_now(XeMTLTexture *r);
+ void nvmtl_surface_barrier(XeMTLTexture *t);
+ int nvmtl_po_prepare(XeMTLTexture *t);
+@@ -1342,10 +1344,18 @@
+     {
+         static _Atomic int t4fail;   // three failed re-layouts: no more attempts (each one waits for the GPU)
+         const uint32_t sid = surf ? IOSurfaceGetID(surf) : 0;
+-        const int have0 = (backing && backing->_hostImg) ? backing->_tile4 : (sid ? nvmtl_vk_tile4_content(sid) : 0);
+-        const int want = atomic_load(&t4fail) >= 3 ? have0 : nvmtl_tile4_want(surf, plane, w, h, vkf);
++        const size_t srow = surf ? IOSurfaceGetBytesPerRow(surf) : 0;
++        const int isRT = (d.usage & MTLTextureUsageRenderTarget) != 0;
++        if (isRT && sid && plane == 0 && IOSurfaceGetPlaneCount(surf) <= 1) {
++            nvmtl_vk_tile4_note_dim(sid, (uint32_t)IOSurfaceGetWidth(surf), (uint32_t)IOSurfaceGetHeight(surf), (uint32_t)srow);
++        }
++        int have0 = 0;
++        if (backing && backing->_hostImg) have0 = backing->_tile4 ? 1 : 0;
++        else if (!isRT) have0 = surf ? nvmtl_roots_has_tile4(surf) : 0;
++        else if (sid) have0 = nvmtl_vk_tile4_content_dim(sid, (uint32_t)w, (uint32_t)h, (uint32_t)srow);
++        const int want = (!isRT || atomic_load(&t4fail) >= 3) ? have0 : nvmtl_tile4_want(surf, plane, w, h, vkf, d.usage);
+         const int have = have0;
+-        if (sid && (backing == nil || backing->_hostImg) && want != have) {
++        if (isRT && sid && (backing == nil || backing->_hostImg) && want != have) {
+             XeMTLTexture *from = backing, *to = [XeMTLTexture new];
+             if (!from) {
+                 from = [XeMTLTexture new]; from->_tile4 = have ? YES : NO;
+@@ -1360,7 +1370,8 @@
+                 to->_fmt = d.pixelFormat; to->_stex = to->_i.storage != 0; to->_usage = d.usage; to->_ropt = t->_ropt; to->_fbo = t->_fbo;
+                 nvmtl_texture_desc_swizzle(to, d);
+                 if (nvmtl_tile4_relayout(self, from, to)) {
+-                    nvmtl_vk_tile4_content_set(sid, want);
++                    nvmtl_vk_tile4_content_set_dim(sid, (uint32_t)w, (uint32_t)h, (uint32_t)srow, want);
++                    nvmtl_vk_tile4_note_dim(sid, (uint32_t)w, (uint32_t)h, (uint32_t)srow);
+                     (void)nvmtl_vk_surface_gpu_mark2(sid, 2, want);	// the accelerator scans it with the new layout
+                     [cache setObject:to forKey:[key copy]]; nvmtl_roots_add(to);   // <wtl> §37.7 v10-copy1
+                     backing = to;
+--- a/plugin/NVMTLEventSync.m
++++ b/plugin/NVMTLEventSync.m
+@@ -327,10 +327,16 @@
+     for (XeMTLSubmissionPart *part in cb->_parts) {
+         if (![part isKindOfClass:[XeMTLSubmissionPart class]]) continue;
+         for (XeMTLTexture *t in part->surfaces) if (t->_surf) {
+-            if (!ids) ids = [NSMutableSet new];
+-            [ids addObject:@(IOSurfaceGetID(t->_surf))];
++            const uint32_t sid = (uint32_t)IOSurfaceGetID(t->_surf);
++            if (IOSurfaceGetPlaneCount(t->_surf) <= 1) {
++                nvmtl_vk_tile4_note_dim(sid, (uint32_t)IOSurfaceGetWidth(t->_surf),
++                                        (uint32_t)IOSurfaceGetHeight(t->_surf),
++                                        (uint32_t)IOSurfaceGetBytesPerRow(t->_surf));
++            }
++            if (!ids) ids = [NSMutableSet new];
++            [ids addObject:@(sid)];
+             const XeMTLTexture *root = t->_parent ? t->_parent : t;   // a view's flag is a copy; the root's is current
+-            if (root->_tile4) { if (!tile4) tile4 = [NSMutableSet new]; [tile4 addObject:@(IOSurfaceGetID(t->_surf))]; }
++            if (root->_tile4) { if (!tile4) tile4 = [NSMutableSet new]; [tile4 addObject:@(sid)]; }
+         }
+     }
+     if (!ids) return;
+@@ -1238,7 +1244,9 @@
+         r->_tile4 = want ? YES : NO; to->_tile4 = want ? NO : YES;
+         r->_imgGen++;
+     }
+-    nvmtl_vk_tile4_content_set(sid, want);
++    const uint32_t row = (uint32_t)IOSurfaceGetBytesPerRow(r->_surf);
++    nvmtl_vk_tile4_content_set_dim(sid, r->_i.w, r->_i.h, row, want);
++    nvmtl_vk_tile4_note_dim(sid, r->_i.w, r->_i.h, row);
+     (void)nvmtl_vk_surface_gpu_mark2(sid, 2, want);	// the accelerator scans it with the new layout
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * (int64_t)NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+                    ^{ (void)to; });	// holds the old image until then
+@@ -1275,7 +1283,7 @@
+                    ^{ (void)to; });	// holds the private image until then
+     if (r->_poCount > 4) { extern void nvmtl_po_diag_inc(unsigned idx); nvmtl_po_diag_inc(11); }
+     nvlog("page-off: surface %u %ux%u back to an image over its pages (%s)", sid, r->_i.w, r->_i.h,
+-          nvmtl_vk_is_scanout(sid) ? "it is scanned out" : r->_poCount > 4 ? "the CPU reads it often" : "another root needs its pages");
++          nvmtl_vk_is_scanout_dim(sid, r->_i.w, r->_i.h, (uint32_t)IOSurfaceGetBytesPerRow(r->_surf)) ? "it is scanned out" : r->_poCount > 4 ? "the CPU reads it often" : "another root needs its pages");
+ }
+ // A WindowServer surface that would take a private copy is first drawn over its own pages, and is promoted only after
+ // it has lived 3 s and been drawn by 100 commits: WindowServer's screenshot and capture surfaces live well under a second
+@@ -1337,7 +1345,9 @@
+             r->_surfSeed = IOSurfaceGetSeed(r->_surf); r->_surfSynced = YES;
+         }
+     }
+-    nvmtl_vk_tile4_content_set(sid, 0);
++    const uint32_t row = (uint32_t)IOSurfaceGetBytesPerRow(r->_surf);
++    nvmtl_vk_tile4_content_set_dim(sid, r->_i.w, r->_i.h, row, 0);
++    nvmtl_vk_tile4_note_dim(sid, r->_i.w, r->_i.h, row);
+     (void)nvmtl_vk_surface_gpu_mark2(sid, 2, 0);	// the pages are linear from now on (page-off writes them so)
+     nvmtl_po_register(r);
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * (int64_t)NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0),
+@@ -1362,8 +1372,12 @@
+         if (![part isKindOfClass:[XeMTLSubmissionPart class]]) continue;
+         for (XeMTLTexture *t in part->surfaces) {
+             XeMTLTexture *r = t->_parent ? t->_parent : t;
++            const uint32_t rsid = r->_surf ? (uint32_t)IOSurfaceGetID(r->_surf) : 0;
++            const uint32_t rrow = r->_surf ? (uint32_t)IOSurfaceGetBytesPerRow(r->_surf) : 0;
++            const int isScan = (rsid && r->_plane == 0 && IOSurfaceGetPlaneCount(r->_surf) <= 1)
++                ? nvmtl_vk_is_scanout_dim(rsid, r->_i.w, r->_i.h, rrow) : 0;
+             if (r->_po && r->_surf && !r->_hostImg && ![roots containsObject:r] &&
+-                (r->_poDemote || (r->_ccs ? !nvmtl_vk_ccs_on() : nvmtl_vk_is_scanout((uint32_t)IOSurfaceGetID(r->_surf))))) {   // <wtl> §36.12, §37.14
++                (r->_poDemote || (r->_ccs ? !nvmtl_vk_ccs_on() : isScan))) {   // <wtl> §36.12, §37.14
+                 if (!roots) { roots = [NSMutableArray new]; wants = [NSMutableArray new]; }
+                 [roots addObject:r]; [wants addObject:@(-1)]; continue;
+             }
+@@ -1373,8 +1387,7 @@
+                 (r->_i.fmt == VK_FORMAT_B8G8R8A8_UNORM || r->_i.fmt == VK_FORMAT_B8G8R8A8_SRGB) &&
+                 IOSurfaceGetPlaneCount(r->_surf) <= 1 &&
+                 r->_i.w == IOSurfaceGetWidth(r->_surf) && r->_i.h == IOSurfaceGetHeight(r->_surf) &&
+-                IOSurfaceGetBytesPerRow(r->_surf) >= (size_t)r->_i.w * 4 &&
+-                !nvmtl_vk_is_scanout((uint32_t)IOSurfaceGetID(r->_surf))) {
++                rrow >= r->_i.w * 4u && !isScan) {
+                 const uint32_t dcnt = ++r->_poDraws;
+                 if (dcnt == 2 || (dcnt > 2 && (dcnt % 32) == 0)) {
+                     if (!roots) { roots = [NSMutableArray new]; wants = [NSMutableArray new]; }
+@@ -1383,13 +1396,14 @@
+             }
+             if (!r->_surf || !r->_hostImg || r->_vramOn || [roots containsObject:r]) continue;
+             // <wtl> §37.14: a scanout surface over its pages is drawn compressed instead, when the accelerator scans that
+-            if (!r->_ccsTried && r->_plane == 0 && r->_i.w >= 1024 && r->_i.h >= 600 && r->_i.bpp == 4 &&
+-                nvmtl_vk_is_scanout((uint32_t)IOSurfaceGetID(r->_surf)) && nvmtl_vk_ccs_on() && nvmtl_vk_po_on()) {
++            if (!r->_ccsTried && r->_plane == 0 && r->_i.w >= 1024 && r->_i.h >= 600 && (r->_i.h & 31u) == 0 &&
++                r->_i.bpp == 4 && rrow == r->_i.w * 4u && (rrow & 127u) == 0 &&
++                isScan && nvmtl_vk_ccs_on() && nvmtl_vk_po_on()) {
+                 if (!roots) { roots = [NSMutableArray new]; wants = [NSMutableArray new]; }
+                 [roots addObject:r]; [wants addObject:@(-3)]; continue;
+             }
+             // </wtl>
+-            const int want = nvmtl_tile4_want(r->_surf, r->_plane, r->_i.w, r->_i.h, r->_i.fmt);
++            const int want = nvmtl_tile4_want(r->_surf, r->_plane, r->_i.w, r->_i.h, r->_i.fmt, r->_usage | MTLTextureUsageRenderTarget);
+             if (want == (r->_tile4 ? 1 : 0)) continue;
+             if (!roots) { roots = [NSMutableArray new]; wants = [NSMutableArray new]; }
+             [roots addObject:r]; [wants addObject:@(want)];
+@@ -1401,8 +1415,9 @@
+             if (!nvmtl_po_denied(r->_surf) && !nvmtl_roots_others(r->_surf, r)) nvmtl_ccs_promote(r); else r->_ccsTried = YES;
+         } else if ([wants[i] intValue] == -2) {   // <wtl> §36.12 + v14 fast lazy promote
+             XeMTLTexture *r = roots[i]; const uint32_t sid = IOSurfaceGetID(r->_surf);
++            const uint32_t rrow = (uint32_t)IOSurfaceGetBytesPerRow(r->_surf);
+             extern void nvmtl_po_diag_inc(unsigned idx);
+-            if (!nvmtl_vk_po_on() || nvmtl_vk_is_scanout(sid)) { r->_poCand = NO; }
++            if (!nvmtl_vk_po_on() || nvmtl_vk_is_scanout_dim(sid, r->_i.w, r->_i.h, rrow)) { r->_poCand = NO; }
+             else if (nvmtl_roots_others(r->_surf, r)) { nvmtl_po_diag_inc(14); }
+             else { if (nvmtl_po_denied(r->_surf)) nvmtl_po_diag_inc(15); nvmtl_po_promote(r); }
+         } else if ([wants[i] intValue] < 0) nvmtl_po_demote(roots[i]);   // <wtl> §36.12
