@@ -5,7 +5,7 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.en.svg">
-    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest: 4-way VideoToolbox hardware decode; NVMe dual boot, ELAN fingerprint and 7-hour S0ix retained.">
+    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest: 4-way VideoToolbox hardware decode (Media GT1 + Vulkan Video zero-copy for H.264, HEVC 10-bit, AV1 and VP9).">
   </picture>
 </p>
 

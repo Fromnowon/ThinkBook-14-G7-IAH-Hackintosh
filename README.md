@@ -5,7 +5,7 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.svg">
-    <img src="assets/wake-milestone.svg" width="100%" alt="最新进展：4 路 VideoToolbox 视频硬解打通；NVMe 双系统、ELAN 指纹与 7 小时 S0ix 保持。">
+    <img src="assets/wake-milestone.svg" width="100%" alt="最新进展：4 路 VideoToolbox 视频硬解打通（独立媒体 GT1 + Vulkan Video 零拷贝直通 H.264 / HEVC 10-bit / AV1 / VP9）。">
   </picture>
 </p>
 
