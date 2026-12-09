@@ -580,13 +580,14 @@ def assemble_config(random_smbios: bool = False) -> dict:
         }
     }
 
-    # 3. Kernel.Add: 39 项显式声明（31 启用 + 8 禁用），杜绝隐式目录猜想
+    # 3. Kernel.Add: 40 项显式声明（32 启用 + 8 禁用），杜绝隐式目录猜想
     kext_specs = [
         ("Lilu.kext", True, "Core patcher", "Contents/MacOS/Lilu", None),
         ("CPUFriend.kext", True, "CPUFriend 1.3.0 - X86PlatformPlugin HWP EPP/LPM tuning", "Contents/MacOS/CPUFriend", None),
         ("CPUFriendDataProvider.kext", True, "ThinkBook 14 G7+ IAH tuned MacBookPro16,2 FrequencyVectors (EPP 0xA4, PB 10, LPM 2.8GHz)", "", None),
         ("AppleALC.kext", True, "AppleALC 1.9.8 (must load AFTER Lilu.kext and BEFORE SimpleHDA.kext)", "Contents/MacOS/AppleALC", {"Arch": "x86_64"}),
         ("SimpleHDA.kext", True, "SimpleHDA 1.0.2 restores AppleHDA in memory on Tahoe (must load AFTER AppleALC.kext)", "Contents/MacOS/SimpleHDA", {"Arch": "x86_64", "MinKernel": "25.0.0"}),
+        ("ArlDmic.kext", True, "ThinkBook 14 G7+ IAH: ArlDmic v1.0.0 Intel ACE 1.5 PDM DMIC DSP & full-duplex SOF speaker bridge (must load AFTER SimpleHDA.kext)", "Contents/MacOS/ArlDmic", {"Arch": "x86_64", "MinKernel": "25.0.0"}),
         ("CpuTscSync.kext", True, "TSC synchronization across hybrid cores", "Contents/MacOS/CpuTscSync", None),
         ("VirtualSMC.kext", True, "SMC emulator", "Contents/MacOS/VirtualSMC", None),
         ("SMCBatteryManager.kext", True, "Laptop battery readout", "Contents/MacOS/SMCBatteryManager", None),

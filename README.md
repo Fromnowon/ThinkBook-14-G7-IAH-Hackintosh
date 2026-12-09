@@ -5,7 +5,7 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.svg">
-    <img src="assets/wake-milestone.svg" width="100%" alt="最新进展：4 路 VideoToolbox 视频硬解打通（独立媒体 GT1 + Vulkan Video 零拷贝直通 H.264 / HEVC 10-bit / AV1 / VP9）。">
+    <img src="assets/wake-milestone.svg" width="100%" alt="最新进展：内建 PDM 阵列麦克风 ArlDmic v1.0.0 全双工打通（Intel ACE 1.5 SOF IPC4 + 动态扬声器直通桥接，S0ix 零退化）。">
   </picture>
 </p>
 
@@ -25,9 +25,9 @@
 | ✅ | 显示 | Arc 140T 硬件加速，120 Hz 内屏、跨重启亮度记忆与硬件光标 |
 | ✅ | 视频硬解 | H.264 / HEVC（8/10-bit）/ AV1 / VP9 硬件解码（Vulkan Video + VideoToolbox 零拷贝） |
 | ✅ | 睡眠 | S0ix `mode=3`，68 小时纯电池合盖 `99.6%` `SLP_S0`（约 `0.59%/h`），约 `2.5 s` 唤醒 |
-| ✅ | 日常外设 | BE200 Wi-Fi 7 / 蓝牙、ALC257 声卡、Goodix GPIO 触控板、ELAN 指纹（锁屏 / 管理员 / `sudo`） |
+| ✅ | 日常外设 | BE200 Wi-Fi 7 / 蓝牙、ALC257 声卡 + 内建 PDM 阵列麦克风（`ArlDmic` 全双工）、Goodix GPIO 触控板、ELAN 指纹（锁屏 / 管理员 / `sudo`） |
 | ✅ | 双系统 | OpenCore 已迁至内置 NVMe ESP，原厂 Windows 引导零改动，外置 U 盘作为救砖基线 |
-| ⚠️ | 已知限制 | 麦克风无法驱动；极端 `Liquid Glass` 模糊场景约 `60 fps`；待机耗电仍有优化空间 |
+| ⚠️ | 已知限制 | 极端 `Liquid Glass` 模糊场景约 `60 fps`；待机耗电仍有优化空间 |
 | ⚠️ | 待验证 | BayHub SD 读卡器；去外设纯电池整晚续航复测 |
 
 <details>
@@ -45,7 +45,7 @@
 | :--- | :--- |
 | [acpi/](acpi/) | Darwin 隔离的 ACPI 源码与实验表 |
 | [config/](config/) | OpenCore 声明式配置与生成脚本 |
-| [kexts/](kexts/) | ThinkBookECWake 与机型专属 Kext |
+| [kexts/](kexts/) | ThinkBookECWake、ArlDmic 与机型专属 Kext |
 | [patches/](patches/) | 图形、网卡、触控板等补丁栈 |
 | [tools/](tools/) | S0ix 诊断与 RidgeKeyHUD |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | PR 流程与不可妥协的红线 |
@@ -63,6 +63,6 @@
 - **图形与硬解**：[WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) · [intel-gpu-macos-driver](https://github.com/yusufklncc/intel-gpu-macos-driver)
 - **引导与睡眠**：[OpenCore](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) · [CPUFriend](https://github.com/acidanthera/CPUFriend)
 - **网络**：[IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm)
-- **输入、指纹与音频**：[VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC)
+- **输入、指纹与音频**：[VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC) · [SOF](https://github.com/thesofproject/sof-bin)
 
 <sub>最后更新：2026-12-09　·　<a href="patches/README.md">补丁栈总览</a> · <a href="evidence/display-120hz.txt">120 Hz 日志</a> · <a href="licenses/">许可证</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>

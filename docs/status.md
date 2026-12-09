@@ -89,6 +89,14 @@
 | 局部 Tile4 棋盘格花屏根治 | `0036` | `XeMTLDriver` 将扫描面/内容表升级为互斥锁保护的 `(id, w, h, row)` 四元组门禁并前移 `nvmtl_keep_verdict`，彻底消除内核回收 `IOSurfaceID` 引发的 Electron/Chromium 局部花屏与 `Tile4 ... refused` 刷屏 |
 | 分级显存池降 Wired 内存 | `0037` | `WindowServer` 保留满规格池、非 `WindowServer` 客户端改用紧凑池（支持 `XEMTL_MEM_TIER=full\|compact`）；36 进程重度场景下 Kernel Wired 由 `11.10 GiB` 降至 **`7.96 GiB`（`-28.3%`）**、`XeGfx vm live` 由 `5.53–6.22 GiB` 降至 **`3.04 GiB`（`-45% ~ -51%`）**、活跃 `xg_vm_run` 由 `101,147` 降至 **`57,981`（`-42.7%`）** |
 
+## 内建 PDM 阵列麦克风（ArlDmic v1.0.0，2026-12-09）
+
+通过自研三层全双工驱动栈 `ArlDmic v1.0.0`（[kexts/ArlDmic/](../kexts/ArlDmic/)：`ArlDmic.kext` 伴生内核扩展 + `arldmicd` 守护进程 + `ArlDmic.driver` CoreAudio HAL 插件，搭配 Intel 官方签名 SOF IPC4 固件 `thesofproject/sof-bin v2026.09.2`），彻底打通 Arrow Lake-H ACE 1.5（`8086:7728`）直连双麦 PDM DMIC0 阵列并与 `ALC257` 扬声器真全双工共存：
+
+- **全双工硬件根因与解决**：实测定位到 ACE 1.5 Core 0 释放复位（`BAR4+0x178D04 bit 0`）会冻结传统耦合态 `SD10` 扬声器输出流。`arldmicd` 在 DSP 激活期间监听 `SD10.RUN`，2 ms 内动态解耦 `SD10`（`PPCTL[10]=1`）并通过 SOF IPC4 Pipeline 1（`HDA_HOST_OUT -> HDA_LINK_OUT -> PPLC[10]`）直通发声；停止录音后自动复耦 `SD10`、彻底关闭 DSP 电源域（`HFDSSCS=00000000`）并异步刷新 `AppleHDAEngineOutput` 回 `48 kHz`。
+- **硬件采样与音频质量**：硬件 PDM 升级至 ACE 1.5 高性能 **`3.84 MHz / OSR=80 / 195-tap FIR`**（原始静默底噪 `-82.1 dBFS`），HAL 侧执行双麦相干平均 `0.5*(L+R)`、二阶 Butterworth `110 Hz` 高通 + `10 kHz` 低通滤波、默认 `+30.0 dB` 校准增益与软限幅。语音备忘录实测人声清晰、零削波（峰值 `-13.1 dBFS`、语音 RMS `-24.4..-28.5 dBFS`、安静段 `-46.9 dBFS`）。
+- **S0ix 零退化验收**：`ArlDmic.kext` 在 `setPowerState(0)` 睡前自动停流并下电 DSP；实机 S0ix 短睡验证维持 `IOPMSystemSleepType=7`、`Last SLP_S0 blockers at halt` 精确保持原有 11 项（零新增阻塞域），唤醒后内建扬声器与全双工 DMIC 均直接正常工作。
+
 ## 硬件状态
 
 | 状态 | 功能 |
@@ -96,10 +104,10 @@
 | ✅ 已可用 | Arc 140T 硬件加速、B1 跨重启亮度记忆、C1 硬件光标、动态 PSR1、DMC DC5 压降 |
 | ✅ 已可用 | 独立媒体 GT1 + Vulkan Video + VideoToolbox 硬件解码（H.264 / HEVC 8&10-bit / AV1 / VP9） |
 | ✅ 已可用 | I219-V 板载有线 S0ix、BE200 Wi-Fi 7、BE200 蓝牙 v2.5.3 |
-| ✅ 已可用 | ALC257 声卡（SimpleHDA + AppleALC） |
+| ✅ 已可用 | ALC257 声卡（SimpleHDA + AppleALC）与内建 PDM 阵列麦克风（ArlDmic v1.0.0 全双工） |
 | ✅ 已可用 | Goodix GXTP5100 GPIO 中断触控板、LPSS D3 PM、唤醒与手势 |
 | ✅ 已可用 | UTBMap、ELAN 指纹、RidgeKeyHUD、内置 ESP 双系统 |
-| ⚠️ 已知不足 | 麦克风无法驱动；极端 `Liquid Glass` 模糊场景约 60 fps；待机耗电仍有优化空间 |
+| ⚠️ 已知不足 | 极端 `Liquid Glass` 模糊场景约 60 fps；待机耗电仍有优化空间 |
 | ⚠️ 待验证 | BayHub SD 读卡器冷启动读卡与睡眠影响 |
 | ⬜ 未投入 | 可选 SD / 指纹之外的后期外设实验 |
 
@@ -119,5 +127,4 @@
 - NPU
 - 传感器集线器（Sensors Hub）
 - 红外摄像头
-- 原生 SST 阵列麦克风
 - 其他无驱动平台芯片组器件

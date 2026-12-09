@@ -9,6 +9,7 @@
 | [acpi/](acpi/) | 11 张生产启用 `.dsl`（与实验表）及 `x2apic_to_lapic.py` | 修复 S0ix 电源约束、补充设备 `_DSM`/`_STA` 或修正 `GPRW` 唤醒屏蔽 |
 | [config/build_config.py](config/build_config.py) | 声明式 OpenCore `1.0.8` 配置生成器（直接输出 `config/config.plist`） | 调整 `boot-args`、Quirks、`ACPI.Patch`、`DeviceProperties` 或 Kext 加载顺序 |
 | [kexts/ThinkBookECWake/](kexts/ThinkBookECWake/) | `TBEC0001` GPE `0x6E` EC 唤醒协同驱动完整 C++ 源码与 `build.sh` | 优化睡前 `_Q47` 排空、唤醒源判别及暗屏/亮屏控制 |
+| [kexts/ArlDmic/](kexts/ArlDmic/) | Intel ACE 1.5 内建 PDM 阵列麦克风全双工驱动栈源码（`ArlDmic.kext` / `arldmicd` / `ArlDmic.driver`） | 优化 SOF IPC4 流水线、音频滤波与电源管理 |
 | [kexts/](kexts/) | 机型专属 Codeless Kext（`ThinkBookI2CArrowLakeH.kext`、`UTBMap.kext`） | 修正 I2C/USB 端口属性映射 |
 | [patches/](patches/) | 锁定在 [upstream.lock.json](patches/upstream.lock.json) 的分类驱动补丁栈 | `i219-v` / `be200` / `voodoo-i2c` / `graphics` 补丁增量修复与候选补丁转正 |
 | [tools/s0ix/](tools/s0ix/) | 只读 S0ix / PMC 阻塞域 / 唤醒 / 纯电池掉电测量脚本 | 完善日志分析、阻塞 IP 解码与隐私脱敏逻辑 |

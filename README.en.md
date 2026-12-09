@@ -5,7 +5,7 @@
 <p>
   <picture>
     <source media="(max-width: 520px)" srcset="assets/wake-milestone-mobile.en.svg">
-    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest: 4-way VideoToolbox hardware decode (Media GT1 + Vulkan Video zero-copy for H.264, HEVC 10-bit, AV1 and VP9).">
+    <img src="assets/wake-milestone.en.svg" width="100%" alt="Latest: Built-in PDM microphone array working in full duplex via ArlDmic v1.0.0 (Intel ACE 1.5 SOF IPC4 + dynamic speaker passthrough bridge, zero S0ix regression).">
   </picture>
 </p>
 
@@ -25,9 +25,9 @@ This repository is the bring-up record and developer source of truth for macOS T
 | ✅ | Display | Arc 140T acceleration, 120 Hz internal panel, brightness persistence and hardware cursor |
 | ✅ | Video decode | Hardware H.264, HEVC (8/10-bit), AV1 and VP9 decoding (Vulkan Video + zero-copy VideoToolbox) |
 | ✅ | Sleep | S0ix `mode=3`, 68-hour lid-closed battery run at `99.6%` `SLP_S0` (about `0.59%/h`), wake in about `2.5 s` |
-| ✅ | Daily peripherals | BE200 Wi-Fi 7 / Bluetooth, ALC257 audio, Goodix GPIO trackpad, ELAN fingerprint for login, admin prompts and `sudo` |
+| ✅ | Daily peripherals | BE200 Wi-Fi 7 / Bluetooth, ALC257 audio + built-in PDM microphone array (`ArlDmic` full duplex), Goodix GPIO trackpad, ELAN fingerprint for login, admin prompts and `sudo` |
 | ✅ | Dual boot | OpenCore now lives on the internal NVMe ESP; the factory Windows boot path is untouched and the external USB drive remains the rescue baseline |
-| ⚠️ | Known limits | Microphone unsupported; extreme `Liquid Glass` blur scenes run at about `60 fps`; idle power can still improve |
+| ⚠️ | Known limits | Extreme `Liquid Glass` blur scenes run at about `60 fps`; idle power can still improve |
 | ⚠️ | Unverified | BayHub SD reader and a full overnight battery-only run with peripherals removed |
 
 <details>
@@ -45,7 +45,7 @@ This repository is for developers who can build and debug kernel / ACPI code ind
 | :--- | :--- |
 | [acpi/](acpi/) | Darwin-isolated ACPI sources and experiments |
 | [config/](config/) | Declarative OpenCore configuration and generator |
-| [kexts/](kexts/) | ThinkBookECWake and model-specific Kexts |
+| [kexts/](kexts/) | ThinkBookECWake, ArlDmic and model-specific Kexts |
 | [patches/](patches/) | Graphics, networking, trackpad and other patch stacks |
 | [tools/](tools/) | S0ix diagnostics and RidgeKeyHUD |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | PR process and non-negotiable safety rules |
@@ -63,6 +63,6 @@ Current focus: remaining PMC blockers, battery-only runtime, the BayHub SD reade
 - **Graphics & video decode**: [WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx) · [ArrowWhatever](https://github.com/Mountainatic/ArrowWhatever) · [samwu07 ThinkBook 14+](https://github.com/samwu07/xegfx-thinkbook14plus-mtl) · [intel-gpu-macos-driver](https://github.com/yusufklncc/intel-gpu-macos-driver)
 - **Boot & sleep**: [OpenCore](https://github.com/acidanthera/OpenCorePkg) · [S0ixStandby](https://github.com/labrouss/S0ixStandby) · [CPUFriend](https://github.com/acidanthera/CPUFriend)
 - **Networking**: [IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm)
-- **Input, fingerprint & audio**: [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC)
+- **Input, fingerprint & audio**: [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC) · [SOF](https://github.com/thesofproject/sof-bin)
 
 <sub>Last updated: 2026-12-09　·　<a href="patches/README.md">Patch stack</a> · <a href="evidence/display-120hz.txt">120 Hz log</a> · <a href="licenses/">Licenses</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Same-model discussion</a></sub>

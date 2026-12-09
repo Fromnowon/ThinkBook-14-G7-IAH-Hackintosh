@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="68" viewBox="0 0 840 68" role="img" aria-labelledby="wm-t wm-d">
-  <title id="wm-t">最新进展：4 路 VideoToolbox 视频硬解打通</title>
-  <desc id="wm-d">2026-12-07：独立媒体 GT1 + Vulkan Video 零拷贝直通 H.264 / HEVC 10-bit / AV1 / VP9，4K60 满帧低功耗。</desc>
+  <title id="wm-t">最新进展：内建 PDM 阵列麦克风全双工打通</title>
+  <desc id="wm-d">2026-12-09：ArlDmic v1.0.0 打通 Intel ACE 1.5 SOF IPC4 录音与动态扬声器直通桥接，S0ix 零退化。</desc>
   <style>
     .wm-font { font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI', sans-serif; }
     @media (prefers-color-scheme: dark) {
@@ -25,10 +25,10 @@
   <g class="wm-font">
     <rect class="wm-badge-bg" x="58" y="13" width="58" height="20" rx="6" fill="#dff2e7"/>
     <text class="wm-badge-fg" x="87" y="27" text-anchor="middle" fill="#1b6540" font-size="11.5" font-weight="600">最新进展</text>
-    <text class="wm-title" x="126" y="27.5" fill="#153728" font-size="15" font-weight="600">4 路 VideoToolbox 视频硬解打通<tspan class="wm-meta" dx="12" fill="#5a7a6a" font-size="12" font-weight="400">2026-12-07</tspan></text>
-    <text class="wm-desc" x="58" y="49" fill="#476858" font-size="13" font-weight="400">独立媒体 GT1 + Vulkan Video 零拷贝直通 H.264 / HEVC 10-bit / AV1 / VP9，4K60 满帧低功耗。</text>
+    <text class="wm-title" x="126" y="27.5" fill="#153728" font-size="15" font-weight="600">内建 PDM 阵列麦克风全双工打通<tspan class="wm-meta" dx="12" fill="#5a7a6a" font-size="12" font-weight="400">2026-12-09</tspan></text>
+    <text class="wm-desc" x="58" y="49" fill="#476858" font-size="13" font-weight="400">ArlDmic v1.0.0 打通 Intel ACE 1.5 SOF IPC4 录音与动态扬声器直通桥接，S0ix 零退化。</text>
     <rect class="wm-pill-bg" x="670" y="20" width="152" height="28" rx="14" fill="#ffffff" stroke="#c4e1d1"/>
     <circle class="wm-accent-fill" cx="685" cy="34" r="3.5" fill="#1f7a4c"/>
-    <text class="wm-pill-fg" x="695" y="38.5" fill="#1b6540" font-size="12" font-weight="500">93% 适配 · 视频硬解</text>
+    <text class="wm-pill-fg" x="695" y="38.5" fill="#1b6540" font-size="12" font-weight="500">93% 适配 · 阵列麦克风</text>
   </g>
 </svg>

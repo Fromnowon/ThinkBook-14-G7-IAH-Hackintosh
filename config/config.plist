@@ -937,6 +937,24 @@
 			</dict>
 			<dict>
 				<key>Arch</key>
+				<string>x86_64</string>
+				<key>BundlePath</key>
+				<string>ArlDmic.kext</string>
+				<key>Comment</key>
+				<string>ThinkBook 14 G7+ IAH: ArlDmic v1.0.0 Intel ACE 1.5 PDM DMIC DSP &amp; full-duplex SOF speaker bridge (must load AFTER SimpleHDA.kext)</string>
+				<key>Enabled</key>
+				<true/>
+				<key>ExecutablePath</key>
+				<string>Contents/MacOS/ArlDmic</string>
+				<key>MaxKernel</key>
+				<string></string>
+				<key>MinKernel</key>
+				<string>25.0.0</string>
+				<key>PlistPath</key>
+				<string>Contents/Info.plist</string>
+			</dict>
+			<dict>
+				<key>Arch</key>
 				<string>Any</string>
 				<key>BundlePath</key>
 				<string>CpuTscSync.kext</string>
