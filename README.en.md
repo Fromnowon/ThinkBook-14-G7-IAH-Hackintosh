@@ -65,4 +65,4 @@ Current focus: remaining PMC blockers, battery-only runtime, the BayHub SD reade
 - **Networking**: [IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm)
 - **Input, fingerprint & audio**: [VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC)
 
-<sub>Last updated: 2026-12-07　·　<a href="patches/README.md">Patch stack</a> · <a href="evidence/display-120hz.txt">120 Hz log</a> · <a href="licenses/">Licenses</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Same-model discussion</a></sub>
+<sub>Last updated: 2026-12-09　·　<a href="patches/README.md">Patch stack</a> · <a href="evidence/display-120hz.txt">120 Hz log</a> · <a href="licenses/">Licenses</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">Same-model discussion</a></sub>

@@ -122,12 +122,18 @@ def check_upstream_lock() -> list[str]:
     if not lock_path.is_file():
         return ["缺少 patches/upstream.lock.json"]
     data = json.loads(lock_path.read_text(encoding="utf-8"))
+    locked_files: set[str] = set()
     for comp, meta in data.get("dependencies", {}).items():
         for patch_item in meta.get("patches", []):
             rel = patch_item.get("file", "")
+            locked_files.add(rel)
             p = ROOT / rel
             if not p.is_file() or p.stat().st_size == 0:
                 errs.append(f"upstream.lock.json ({comp}) 引用的补丁缺失或为空: {rel}")
+    for disk_patch in sorted((ROOT / "patches").rglob("*.patch")):
+        rel = disk_patch.relative_to(ROOT).as_posix()
+        if rel not in locked_files:
+            errs.append(f"磁盘补丁未登记在 patches/upstream.lock.json: {rel}")
     return errs
 
 

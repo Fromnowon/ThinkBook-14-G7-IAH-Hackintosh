@@ -1,6 +1,6 @@
 # 硬件与实测记录
 
-> 本页保存详细技术档案；项目首页只保留关键结论。最后更新：2026-12-07。
+> 本页保存详细技术档案；项目首页只保留关键结论。最后更新：2026-12-09。
 
 ## 实测基线
 
@@ -77,6 +77,17 @@
   - **Microsoft Edge（默认沙盒）**：GPU 进程与 `VTDecoderXPCService` 零拦截加载全部解码库；4K60 H.264（`59.37 fps / 0 丢帧`）较软解整机实拍功耗直降 **`-5.30 W`**（`39.28 W → 33.98 W`），用户态 CPU 占用由 `10.4%–13.2%` 降至 `4.5%–6.5%`（`idle 91.5%`）。
   - **亮屏待机与 S0ix 零退化**：开启 GT1 后空载 **GT0 RC6 `99.8%`**、**Media GT1 MC6 `100%`**、`PSR1 + DMC DC5`（`dc_en=0x2 dc_st=0x2 idle=1`）正常工作，日常满载外设（含 USB 3.1 Hub + USB 千兆网卡 + 无线接收器）亮屏空载回稳至 **`11.66 W`**；75 s S0ix 回归维持 `C10: 99%`、`SLP_S0` 零新增阻塞域。
   - **已知沙盒边界**：Safari `com.apple.WebKit.GPU` 受 macOS 系统沙盒硬性限制，禁止映射 `/Library/GPUBundles/` 下第三方 GPU 插件；Chrome / Edge / QuickTime / IINA / mpv / FFmpeg 均无此限制。PXP/HDCP 因 macOS 无 MEI 不支持。
+
+## 稳定性与显存内存优化（2026-12-07）
+
+在完成 4 路视频硬解后，针对长时日常使用暴露的 4 项问题完成根治并经重启看门狗验收（`0034`–`0037`）：
+
+| 优化项 | 补丁 | 实机验收结果 |
+| :--- | :--- | :--- |
+| 开机亮度条同步 | `0034` | `XeGfxDisplay` 补齐 `brightness-probe` / `linear-brightness-probe` 双向换算，消除开机后控制中心滑块回退满格 |
+| 长时碎片化卡死根治 | `0035` | `XeGfx` 默认连续多页 shmem 下调至 `16` 页并引入无锁自适应退避与 `60 s` 冷却，根治运行约 1 h 后因 `vm_page_find_contiguous(num=64)` + `zone_gc()` 导致的 `9–44 s` 整屏卡死（稳态 `vm_page_find_contiguous=0`、`pop 1.33 µs/page`） |
+| 局部 Tile4 棋盘格花屏根治 | `0036` | `XeMTLDriver` 将扫描面/内容表升级为互斥锁保护的 `(id, w, h, row)` 四元组门禁并前移 `nvmtl_keep_verdict`，彻底消除内核回收 `IOSurfaceID` 引发的 Electron/Chromium 局部花屏与 `Tile4 ... refused` 刷屏 |
+| 分级显存池降 Wired 内存 | `0037` | `WindowServer` 保留满规格池、非 `WindowServer` 客户端改用紧凑池（支持 `XEMTL_MEM_TIER=full\|compact`）；36 进程重度场景下 Kernel Wired 由 `11.10 GiB` 降至 **`7.96 GiB`（`-28.3%`）**、`XeGfx vm live` 由 `5.53–6.22 GiB` 降至 **`3.04 GiB`（`-45% ~ -51%`）**、活跃 `xg_vm_run` 由 `101,147` 降至 **`57,981`（`-42.7%`）** |
 
 ## 硬件状态
 

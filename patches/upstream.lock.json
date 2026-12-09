@@ -222,6 +222,18 @@
         {
           "file": "patches/graphics/0034-xegfxdisplay-b1-probe-sync.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0035-xegfx-shmem-contig-adaptive-backoff.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0036-xemtl-tile4-scanout-id-guard-and-retire-order.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0037-xemtl-tiered-mem-pools-for-clients.patch",
+          "status": "production"
         }
       ]
     }

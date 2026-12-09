@@ -65,4 +65,4 @@
 - **网络**：[IntelMausiEthernet](https://github.com/Mieze/IntelMausiEthernet) · [AirportItlwm](https://github.com/Ersiter/Eric-AirportItlwm)
 - **输入、指纹与音频**：[VoodooI2C](https://github.com/VoodooI2C/VoodooI2C) · [RidgeKey](https://github.com/labrouss/RidgeKey) · [SimpleHDA](https://github.com/laobamac/SimpleHDA) · [AppleALC](https://github.com/acidanthera/AppleALC)
 
-<sub>最后更新：2026-12-07　·　<a href="patches/README.md">补丁栈总览</a> · <a href="evidence/display-120hz.txt">120 Hz 日志</a> · <a href="licenses/">许可证</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>
+<sub>最后更新：2026-12-09　·　<a href="patches/README.md">补丁栈总览</a> · <a href="evidence/display-120hz.txt">120 Hz 日志</a> · <a href="licenses/">许可证</a> · <a href="https://github.com/Fromnowon/ThinkBook-14-G7-IAH-Hackintosh/issues/1">同机型讨论</a></sub>
