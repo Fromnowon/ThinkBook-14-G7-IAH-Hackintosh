@@ -12,7 +12,7 @@
 <p align="center">
   <picture>
     <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
-    <img src="assets/compatibility-snake.svg" width="100%" alt="日用适配矩阵：93% 已可用，5% 已知不足，2% 待验证。">
+    <img src="assets/compatibility-snake.svg" width="100%" alt="日用适配矩阵：95% 已可用，3% 已知不足，2% 待验证。">
   </picture>
 </p>
 

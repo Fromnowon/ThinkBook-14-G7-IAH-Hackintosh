@@ -23,7 +23,7 @@
     <text class="wm-meta" x="78" y="25" fill="#5a7a6a" font-size="11" font-weight="400">2026-12-09</text>
     <rect class="wm-pill-bg" x="268" y="12" width="118" height="19" rx="9.5" fill="#ffffff" stroke="#c4e1d1"/>
     <circle class="wm-accent-fill" cx="279" cy="21.5" r="2.8" fill="#1f7a4c"/>
-    <text class="wm-pill-fg" x="287" y="25" fill="#1b6540" font-size="11" font-weight="500">93% · 阵列麦克风</text>
+    <text class="wm-pill-fg" x="287" y="25" fill="#1b6540" font-size="11" font-weight="500">95% · 阵列麦克风</text>
     <text class="wm-title" x="14" y="49" fill="#153728" font-size="14.5" font-weight="600">内建 PDM 阵列麦克风全双工打通</text>
     <text class="wm-desc" x="14" y="69" fill="#476858" font-size="12.5" font-weight="400">ArlDmic v1.0.0：ACE 1.5 SOF IPC4 + 扬声器桥接，S0ix 零退化。</text>
   </g>

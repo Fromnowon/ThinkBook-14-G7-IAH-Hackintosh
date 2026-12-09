@@ -12,7 +12,7 @@
 <p align="center">
   <picture>
     <source media="(max-width: 520px)" srcset="assets/compatibility-snake-mobile.svg">
-    <img src="assets/compatibility-snake.svg" width="100%" alt="Daily usability matrix: 93% working, 5% known limits, 2% unverified.">
+    <img src="assets/compatibility-snake.svg" width="100%" alt="Daily usability matrix: 95% working, 3% known limits, 2% unverified.">
   </picture>
 </p>
 

@@ -11,10 +11,10 @@ CC="$(xcrun --find clang)"
 RES="$("$CXX" -print-resource-dir)"
 
 KINC_FLAGS=(-I"$KFW/Headers" -I"$KFW/PrivateHeaders")
-KLIB_DIR="$SDK/usr/lib"
+KLIB_FLAGS=(-L"$SDK/usr/lib")
 if [ ! -d "$KFW/PrivateHeaders" ] && [ -n "${MAC_KERNEL_SDK:-}" ] && [ -d "$MAC_KERNEL_SDK/Headers" ]; then
   KINC_FLAGS=(-I"$MAC_KERNEL_SDK/Headers")
-  KLIB_DIR="$MAC_KERNEL_SDK/Library/x86_64"
+  KLIB_FLAGS+=(-L"$MAC_KERNEL_SDK/Library/x86_64")
 fi
 
 rm -rf "$OUT_DIR"
@@ -33,7 +33,7 @@ plutil -lint "$OUT_DIR/ArlDmic.kext/Contents/Info.plist"
   "$HERE/kext/ArlDmic.cpp" \
   -o "$OUT_DIR/ArlDmic.kext/Contents/MacOS/ArlDmic" \
   -arch x86_64 -mmacosx-version-min=13.0 -Xlinker -kext -nostdlib \
-  -L"$KLIB_DIR" -lkmodc++ -lkmod "$RES/lib/darwin/libclang_rt.cc_kext.a"
+  "${KLIB_FLAGS[@]}" -lkmodc++ -lkmod "$RES/lib/darwin/libclang_rt.cc_kext.a"
 codesign --force --sign - "$OUT_DIR/ArlDmic.kext"
 
 echo "[2/4] Building arldmicctl..."
