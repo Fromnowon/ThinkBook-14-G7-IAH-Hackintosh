@@ -47,8 +47,10 @@ jobs:
           git clone --depth 1 https://github.com/acidanthera/MacKernelSDK.git /tmp/MacKernelSDK
           git -C /tmp/MacKernelSDK fetch --depth 1 origin a2ba595 || true
           git -C /tmp/MacKernelSDK checkout a2ba595 || true
+          git clone --depth 1 --branch 1.7.2 https://github.com/acidanthera/Lilu.git /tmp/Lilu
           MAC_KERNEL_SDK=/tmp/MacKernelSDK OUT_DIR=/tmp/kext-out bash kexts/ThinkBookECWake/build.sh
           MAC_KERNEL_SDK=/tmp/MacKernelSDK OUT_DIR=/tmp/arldmic-out bash kexts/ArlDmic/build.sh
+          MAC_KERNEL_SDK=/tmp/MacKernelSDK LILU_DIR=/tmp/Lilu/Lilu OUT_DIR=/tmp/hwpfix-out bash kexts/ThinkBookHWPFix/build.sh
           clang++ -std=c++14 -Wall -Wextra -Werror -Ipatches/voodoo-i2c/goodix-hid patches/voodoo-i2c/goodix-hid/replay.cpp -o /tmp/goodix-replay
           python3 - <<'PY'
           import subprocess, tempfile
