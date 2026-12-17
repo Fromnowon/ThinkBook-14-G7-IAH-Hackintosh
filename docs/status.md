@@ -128,3 +128,19 @@
 - 传感器集线器（Sensors Hub）
 - 红外摄像头
 - 其他无驱动平台芯片组器件
+
+## 同模具不同配置社区实测对照（Core Ultra 5 225H / macOS Tahoe 26.7.3）
+
+在同模具 ThinkBook 14 G7+ IAH（`21TK`，BIOS `R6CN27WW`）低配子型号上的实机复现与对照结果（仓库参考：[SorasakiHinaHusband/ThinkBook-14-G7-IAH-225H-Hackintosh](https://github.com/SorasakiHinaHusband/ThinkBook-14-G7-IAH-225H-Hackintosh)）：
+
+| 项目 | 差异 / 实测结果 |
+| :--- | :--- |
+| CPU / 核显 | Core Ultra 5 225H / Intel Arc 130T（`8086:7D51`，rev `0x03`） |
+| 屏幕面板 | 京东方 `BOE0D32`（`NS145F8M-N62`，`3072×1920 @ 60/120 Hz`，非 DSC 4-lane HBR3） |
+| 触控板 / 指纹 | ELAN `ELAN06FA`（`-vi2c-force-polling`）；本批次无 USB 指纹模组 |
+| 系统版本 | macOS Tahoe `26.7.3 (25G342)`（BE200 按 `MinKernel`/`MaxKernel` 切换 `AirportItlwm-Tahoe-BE200.kext`） |
+| `ArlDmic v1.0.0` | 在 `26.7.3` + `225H` 上零警告编译并通过实测，内建双麦全双工与 ALC257 扬声器直通播放正常 |
+| BayHub SD 读卡器 (`1217:8621`) | PCI 路径 `PciRoot(0x0)/Pci(0x1C,0x1)/Pci(0x0,0x0)`（`/RP02@1C,1/PXSX@0`）；仅注 `compatible=pci14e4,16bc` 时原生 `AppleSDXC 3.5.4` 卡在 `Card Present=Yes / Card Configured=No`，叠加 `CtlnaSDXC.kext` v1.9.0 后在 `26.7.3` 上正常识别读卡 |
+| 联想 EC (`YogaSMC`) | `YogaSMC.kext` v1.5.3 正常匹配原生 ACPI `VPC0` (`VPC2004`)，电池 80% 养护阈值与模式控制可用 |
+| `0036` (`Tile4` 四元组守卫) | 在 `26.7.3` 实测消除音量 HUD、弹窗、微信 / QQ 单窗口局部花屏 |
+| 办公软件渲染对照 | **Microsoft Office 365 for Mac 实测完全正常**；**WPS Office for Mac** 因定制 `QtOpenGLKso` 强依赖非空 Metal 设备（排除出 `xemtl-allow.txt` 会 `SIGSEGV`）且内容区走苹果 OpenGL-over-Metal → `NVMTLGL` 桥接（关 `XEMTL_NO_GL_BRIDGE=1` 变纯白页），卡片圆角阴影与部分控件存在黑点锯齿/斜切条纹，供上游 `NVMTLGL` 排查参考 |
