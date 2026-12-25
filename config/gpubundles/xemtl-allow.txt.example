@@ -1,0 +1,26 @@
+# XeMTLDriver process allow/deny list example
+#
+# Deploy path: /Library/GPUBundles/xemtl-allow.txt (root:wheel, 0644)
+# Syntax (matched sequentially against getprogname()):
+#   -Name   Deny (exclude process from XeMTL Metal device creation)
+#   Name    Allow process
+#   *       Allow all remaining processes
+#   !*      Armed-only wildcard (requires debug.xegfxaccelfb=1; avoid using !* alone
+#           at boot or early WindowServer may fall back to software rendering)
+#
+# CRITICAL WARNINGS:
+#   1. NEVER exclude `iconservicesagent` or `iconservicesd`: excluding them triggers
+#      `IconRendering.TextureIOError Code=6` and corrupts Dock / System Settings icons
+#      into solid color blocks.
+#   2. DO NOT exclude WPS Office for Mac processes: WPS's `QtOpenGLKso` requires a
+#      non-null Metal device and will crash with SIGSEGV if excluded.
+#   3. Keep `WindowServer`, wallpaper extensions, and the trailing `*` enabled.
+#      Add additional lightweight System Settings `.appex` names only if verified
+#      locally on your macOS build.
+
+-VTDecoderXPCService
+-System Settings
+-GeneralSettings
+-DisplaysExt
+-Sound
+*

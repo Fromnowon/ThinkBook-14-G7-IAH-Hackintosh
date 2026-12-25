@@ -1,0 +1,16 @@
+Subject: [PATCH 0043] XeGfxDisplay: add Arrow Lake-H 8086:7D51 to IOPCIMatch
+
+Base: ArrowWhatever 555fbb2f3c29 / kexts/XeGfxDisplay.
+Extends IOPCIMatch from 0x7d678086 to include 0x7d518086 (Arc 140T / 130T).
+---
+--- a/Info.plist
++++ b/Info.plist
+@@ -76,7 +76,7 @@
+ 			<key>IOClass</key><string>XeGfxFBClaim</string>
+ 			<key>IOProviderClass</key><string>IOPCIDevice</string>
+ 			<key>IONameMatch</key><string>display</string>
+-			<key>IOPCIMatch</key><string>0x7d678086</string>
++			<key>IOPCIMatch</key><string>0x7d518086 0x7d678086</string>
+ 			<key>IOProbeScore</key><integer>20100</integer>
+ 			<key>IOMatchCategory</key><string>IOFramebuffer</string>
+ 		</dict>

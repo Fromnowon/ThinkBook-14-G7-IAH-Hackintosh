@@ -1,0 +1,28 @@
+Subject: [PATCH 0045] xkpi: populate media GT1 firmware status fields in xg_i915_status()
+
+Base: ArrowWhatever 555fbb2f3c29 / gpu (apply after 0030).
+Companion to 0030: initializes media_{guc,huc,gsc}_status to -1 when GT1 is
+not brought up, and populates all 5 media status/auth fields from i915->gt[1].
+---
+--- a/xkpi/src/i915/xg_i915_exec.c
++++ b/xkpi/src/i915/xg_i915_exec.c
+@@ -74,6 +74,19 @@
+ 	st->guc_submission = intel_uc_uses_guc_submission(&gt->uc);
+ 	v = &gt->uc.guc.fw.file_selected.ver;
+ 	st->guc_ver = v->major << 16 | (v->minor & 0xff) << 8 | (v->patch & 0xff);
++	st->media_guc_status = st->media_huc_status = st->media_gsc_status = -1;
++	if (i915->gt[1] != NULL) {	/* XeGfx M1 */
++		struct intel_gt *mgt = i915->gt[1];
++
++		st->media_guc_status = __intel_uc_fw_status(&mgt->uc.guc.fw);
++		st->media_huc_status = __intel_uc_fw_status(&mgt->uc.huc.fw);
++		st->media_gsc_status = __intel_uc_fw_status(&mgt->uc.gsc.fw);
++		st->media_guc_submission = intel_uc_uses_guc_submission(&mgt->uc);
++		if (intel_huc_is_authenticated(&mgt->uc.huc, INTEL_HUC_AUTH_BY_GUC))
++			st->media_huc_auth |= 1;
++		if (intel_huc_is_authenticated(&mgt->uc.huc, INTEL_HUC_AUTH_BY_GSC))
++			st->media_huc_auth |= 2;
++	}
+ 	for_each_uabi_engine(engine, i915)
+ 		st->engines++;
+ 	if (i915->drm.render != NULL)

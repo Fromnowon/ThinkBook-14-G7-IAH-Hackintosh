@@ -13,6 +13,14 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 
+
+def _is_within_root(path: Path) -> bool:
+    try:
+        path.resolve().relative_to(ROOT)
+        return True
+    except ValueError:
+        return False
+
 FORBIDDEN_PRIVACY_PATTERNS = [
     ("内网测试 IP", re.compile(r"192" + r"\.168\.")),
     ("公网测试 IP", re.compile(r"49" + r"\.233\.")),
@@ -124,14 +132,45 @@ def check_upstream_lock() -> list[str]:
     if not lock_path.is_file():
         return ["缺少 patches/upstream.lock.json"]
     data = json.loads(lock_path.read_text(encoding="utf-8"))
-    locked_files: set[str] = set()
+    locked_files: dict[str, str] = {}
     for comp, meta in data.get("dependencies", {}).items():
         for patch_item in meta.get("patches", []):
             rel = patch_item.get("file", "")
-            locked_files.add(rel)
-            p = ROOT / rel
-            if not p.is_file() or p.stat().st_size == 0:
+            if not isinstance(rel, str) or not rel.strip():
+                errs.append(f"upstream.lock.json ({comp}) 存在空补丁路径")
+                continue
+            rel_path = Path(rel)
+            candidate = ROOT / rel_path
+            if rel_path.is_absolute() or not _is_within_root(candidate):
+                errs.append(f"upstream.lock.json ({comp}) 引用路径越界（逃出仓库根目录）: {rel}")
+                continue
+            resolved = candidate.resolve()
+            norm_rel = resolved.relative_to(ROOT).as_posix()
+            if norm_rel in locked_files:
+                errs.append(
+                    f"upstream.lock.json ({comp}) 重复登记补丁路径（已在 {locked_files[norm_rel]} 登记）: {rel}"
+                )
+                continue
+            locked_files[norm_rel] = comp
+            if resolved.suffix != ".patch":
+                errs.append(f"upstream.lock.json ({comp}) 引用了非 .patch 后缀文件: {rel}")
+                continue
+            if not resolved.is_file() or resolved.stat().st_size == 0:
                 errs.append(f"upstream.lock.json ({comp}) 引用的补丁缺失或为空: {rel}")
+                continue
+            try:
+                res = subprocess.run(
+                    ["git", "apply", "--numstat", "--", norm_rel],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                )
+            except FileNotFoundError:
+                errs.append("未找到 git 可执行文件，无法校验补丁语法")
+                continue
+            if res.returncode != 0:
+                detail = (res.stderr or res.stdout).strip()
+                errs.append(f"upstream.lock.json ({comp}) 补丁语法校验失败 ({norm_rel}): {detail}")
     for disk_patch in sorted((ROOT / "patches").rglob("*.patch")):
         rel = disk_patch.relative_to(ROOT).as_posix()
         if rel not in locked_files:
@@ -153,13 +192,27 @@ def check_no_prebuilt_artifacts() -> list[str]:
 
 def check_markdown_links() -> list[str]:
     errs: list[str] = []
-    md_files = [
+    explicit_md_files = [
         ROOT / "README.md",
         ROOT / "README.en.md",
         ROOT / "CONTRIBUTING.md",
         ROOT / "acpi" / "README.md",
         ROOT / "patches" / "README.md",
+        ROOT / "docs" / "status.md",
+        ROOT / "config" / "gpubundles" / "README.md",
     ]
+    md_map: dict[Path, Path] = {p.resolve(): p for p in explicit_md_files}
+    kexts_dir = ROOT / "kexts"
+    if kexts_dir.is_dir():
+        for p in kexts_dir.glob("*/README.md"):
+            if p.is_file():
+                md_map.setdefault(p.resolve(), p)
+    tools_dir = ROOT / "tools"
+    if tools_dir.is_dir():
+        for p in tools_dir.rglob("README.md"):
+            if p.is_file():
+                md_map.setdefault(p.resolve(), p)
+    md_files = sorted(md_map.values(), key=lambda p: p.relative_to(ROOT).as_posix())
     link_pat = re.compile(r'(?:href|src|srcset)="([^"]+)"|\[[^\]]*\]\(([^)]+)\)')
     for md in md_files:
         if not md.is_file():
@@ -170,8 +223,13 @@ def check_markdown_links() -> list[str]:
             target = (m.group(1) or m.group(2) or "").strip()
             if not target or target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
-            path_part = unquote(target.split("#", 1)[0])
+            path_part = unquote(target.split("#", 1)[0]).strip()
+            if not path_part:
+                continue
             resolved = (md.parent / path_part).resolve()
+            if not _is_within_root(resolved):
+                errs.append(f"{md.relative_to(ROOT)} 链接目标逃出仓库根目录: {target}")
+                continue
             if not resolved.exists():
                 errs.append(f"{md.relative_to(ROOT)} 存在断链: {target}")
     return errs

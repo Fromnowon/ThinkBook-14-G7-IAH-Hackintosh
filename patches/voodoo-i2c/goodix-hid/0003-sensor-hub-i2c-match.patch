@@ -1,0 +1,20 @@
+Subject: [PATCH 0003] VoodooI2CHID: restrict Sensor Hub Event Driver to Transport=I2C
+
+Base: VoodooI2C 2.9.1 / VoodooI2CHID/Info.plist.
+Adds IOPropertyMatch { Transport = I2C } to Sensor Hub Event Driver so
+VoodooI2CHID does not attach to unrelated internal USB HID devices.
+---
+--- a/VoodooI2CHID/Info.plist
++++ b/VoodooI2CHID/Info.plist
+@@ -74,6 +74,11 @@
+ 			<integer>100</integer>
+ 			<key>IOProviderClass</key>
+ 			<string>IOHIDInterface</string>
++			<key>IOPropertyMatch</key>
++			<dict>
++				<key>Transport</key>
++				<string>I2C</string>
++			</dict>
+ 		</dict>
+ 		<key>VoodooI2CHIDDevice</key>
+ 		<dict>

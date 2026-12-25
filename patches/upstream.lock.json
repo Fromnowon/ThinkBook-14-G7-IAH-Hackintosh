@@ -16,7 +16,13 @@
     },
     "S0ixStandby": {
       "url": "https://github.com/labrouss/S0ixStandby.git",
-      "ref": "v0.5.15"
+      "ref": "v0.5.15",
+      "patches": [
+        {
+          "file": "patches/s0ixstandby/0001-21tk-cpu-c5-pmc.patch",
+          "status": "production"
+        }
+      ]
     },
     "IntelMausiEthernet": {
       "url": "https://github.com/Mieze/IntelMausiEthernet.git",
@@ -78,6 +84,11 @@
         {
           "file": "patches/voodoo-i2c/goodix-hid/0002-goodix-wake.patch",
           "apply_dir": "VoodooI2C Satellites/VoodooI2CHID/VoodooI2CHID",
+          "status": "production"
+        },
+        {
+          "file": "patches/voodoo-i2c/goodix-hid/0003-sensor-hub-i2c-match.patch",
+          "apply_dir": "VoodooI2C Satellites/VoodooI2CHID",
           "status": "production"
         }
       ]
@@ -243,6 +254,32 @@
           "file": "patches/graphics/0039-xegfx-s0ix-pm-framework-d3hot-and-persist-mode3.patch",
           "status": "production"
         },
+        {
+          "file": "patches/graphics/0041-xegfx-21tk-fbreloc.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0042-xegfx-aux-before-timing-fallback.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0043-xegfxdisplay-7d51-match.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0044-xemtl-7d51-match.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0045-xkpi-media-gt-status.patch",
+          "status": "production"
+        }
+      ]
+    },
+    "drm-kmod": {
+      "url": "https://github.com/freebsd/drm-kmod",
+      "commit": "c16de0f9fa",
+      "patches": [
         {
           "file": "patches/graphics/0040-drm-kmod-intel-gt-pm-s2idle-keep-rc6.patch",
           "status": "production"

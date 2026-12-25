@@ -78,6 +78,12 @@ python3 scripts/verify_repo.py
 
 PR 提交后，GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) 会自动执行 `verify_repo.py`、`iasl -ve` 全量 ACPI 编译、`ocvalidate` 官方配置校验、`ThinkBookECWake.kext` 零警告编译与上游补丁 `git apply --check`。
 
+### 补丁真源与状态门禁补充
+
+- [patches/upstream.lock.json](patches/upstream.lock.json) 为各组件上游 Commit/Tag 与补丁清单的权威顺序真源，组件内存在依赖顺序时须与 [patches/README.md](patches/README.md) 应用顺序表保持一致。
+- 所有新增或修改的 `.patch` 须保持纯 LF，提交前须通过 `git apply --numstat` 语法/hunk 计数检查及基于干净上游源码树的顺序 `git apply --check`。
+- 尚未完成实机与看门狗验收的补丁仅可置于候选目录并标为候选态（`candidate`），禁止标为生产或“已实机验收”。
+
 ---
 
 ## 不可妥协的合入红线

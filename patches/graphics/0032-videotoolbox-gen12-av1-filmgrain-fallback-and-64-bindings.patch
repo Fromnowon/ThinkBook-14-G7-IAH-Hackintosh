@@ -74,7 +74,7 @@ yusufklncc/intel-gpu-macos-driver VideoToolbox direct Vulkan Video decoder:
  	VkVideoBeginCodingInfoKHR begin = { VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR, NULL, 0, v->session, VK_NULL_HANDLE, (uint32_t)F->nrefs + 1, bslots };
 --- a/videotoolbox/intelxeav1.c
 +++ b/videotoolbox/intelxeav1.c
-@@ -911,6 +911,19 @@ static int open_avcodec(Dec *s) {
+@@ -911,5 +911,18 @@ static int open_avcodec(Dec *s) {
  	s->av->extradata_size = (int)s->cfgn;
  	s->av->width = dim.width; s->av->height = dim.height;
  	s->av->pkt_timebase = (AVRational){ 1, 1000000 };

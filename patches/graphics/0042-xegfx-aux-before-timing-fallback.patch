@@ -1,0 +1,97 @@
+Subject: [PATCH 0042] XeGfx: probe AUX EDID/DPCD before timing fallback with VBT fallback
+
+Base: ArrowWhatever 555fbb2f3c29 / gpu/xegfx after 0041.
+Moves xg_display_aux_probe() ahead of xg_timing_fallback() and checks live
+AUX EDID DTD #0 before falling back to VBT DTD when IntelFB is not running.
+---
+--- a/shim/src/xnu/xg_kext.cpp
++++ b/shim/src/xnu/xg_kext.cpp
+@@ -1237,6 +1237,20 @@
+ 		    w[1], w[2], w[6], w[5], w[9], w[3], w[4], w[7], w[8], w[10]);
+ 		return;
+ 	}
++	{
++		const void *edid_data = NULL;
++		unsigned int edid_len = xg_display_edid_get(&edid_data);
++		if (edid_len >= 128 && edid_data != NULL &&
++		    xg_nvk5_from_dtd((const uint8_t *)edid_data + 54, 1, w) == 0) {
++			gTimingEdid = 1;
++			xg_timing_store(nub, w, "aux-edid-dtd");
++			snprintf(gTimingNote, sizeof(gTimingNote),
++			    "live AUX EDID DTD #0 (%u B), IntelFB not running", edid_len);
++			IOLog("XeGfx: timing fallback: aux-edid-dtd pclk %u Hz %ux%u ht %u vt %u hs %u..%u vs %u..%u refresh %u mHz\n",
++			    w[1], w[2], w[6], w[5], w[9], w[3], w[4], w[7], w[8], w[10]);
++			return;
++		}
++	}
+ 	if (xg_timing_from_vbt(w) == 0) {
+ 		gTimingVbt = 1;
+ 		xg_timing_store(nub, w, "vbt-dtd");
+@@ -1309,6 +1323,33 @@
+ 			}
+ 			nub->setProperty("vbt-child-size", (unsigned long long)child_size, 32);
+ 		}
++	}
++	/*
++	 * Panel identity, read from the panel itself over its AUX channel (as NVKMS gives NVRMFB its EDID): the raw
++	 * EDID for the adapter's getDDCBlock and the DPCD capability regions for link/DSC/backlight decisions.
++	 * NVRAM xegfx-disp-noaux skips the read; a failed read publishes nothing.
++	 */
++	if (xg_nvram_flag("xegfx-disp-noaux")) {
++		IOLog("XeGfx: display nub: AUX read skipped (NVRAM xegfx-disp-noaux)\n");
++	} else {
++		const void *edid = NULL, *dpcd = NULL;
++		unsigned int edid_len, dpcd_len;
++		(void)xg_display_aux_probe();
++		edid_len = xg_display_edid_get(&edid);
++		dpcd_len = xg_display_dpcd_get(&dpcd);
++		if (edid_len >= 128 && edid != NULL) {
++			if (OSData *d = OSData::withBytes(edid, edid_len)) {
++				nub->setProperty("xegfx-edid", d);
++				d->release();
++			}
++		}
++		if (dpcd_len > 0 && dpcd != NULL) {
++			if (OSData *d = OSData::withBytes(dpcd, dpcd_len)) {
++				nub->setProperty("xegfx-dpcd", d);
++				d->release();
++			}
++		}
++		IOLog("XeGfx: display nub: AUX EDID %u B, DPCD %u B\n", edid_len, dpcd_len);
+ 	}
+ 	{
+ 		int measured = 0, saw_measured = 0;
+@@ -1374,33 +1415,6 @@
+ 			nub->setProperty("xegfx-kms-kapi-size",
+ 			    (unsigned long long)xg_display_kms_kapi_size(), 32);
+ 		}
+-	}
+-	/*
+-	 * Panel identity, read from the panel itself over its AUX channel (as NVKMS gives NVRMFB its EDID): the raw
+-	 * EDID for the adapter's getDDCBlock and the DPCD capability regions for link/DSC/backlight decisions.
+-	 * NVRAM xegfx-disp-noaux skips the read; a failed read publishes nothing.
+-	 */
+-	if (xg_nvram_flag("xegfx-disp-noaux")) {
+-		IOLog("XeGfx: display nub: AUX read skipped (NVRAM xegfx-disp-noaux)\n");
+-	} else {
+-		const void *edid = NULL, *dpcd = NULL;
+-		unsigned int edid_len, dpcd_len;
+-		(void)xg_display_aux_probe();
+-		edid_len = xg_display_edid_get(&edid);
+-		dpcd_len = xg_display_dpcd_get(&dpcd);
+-		if (edid_len >= 128 && edid != NULL) {
+-			if (OSData *d = OSData::withBytes(edid, edid_len)) {
+-				nub->setProperty("xegfx-edid", d);
+-				d->release();
+-			}
+-		}
+-		if (dpcd_len > 0 && dpcd != NULL) {
+-			if (OSData *d = OSData::withBytes(dpcd, dpcd_len)) {
+-				nub->setProperty("xegfx-dpcd", d);
+-				d->release();
+-			}
+-		}
+-		IOLog("XeGfx: display nub: AUX EDID %u B, DPCD %u B\n", edid_len, dpcd_len);
+ 	}
+ 	if (OSString *ver = OSString::withCString("0.5-aux-edid")) {
+ 		nub->setProperty("xegfx-display-version", ver);

@@ -11,8 +11,8 @@
 | 核显 | Intel Arc 140T，`8086:7D51` |
 | 面板 | 天马 `TL160MDMP01-0`，3072 × 1920 @ 120 Hz |
 | 系统 | macOS Tahoe 26.0（25A354），正式 `MacBookPro16,2` 三码 |
-| 引导 | OpenCore RELEASE 1.0.8，独立外置 USB + 内置 NVMe ESP 冷备 |
-| 双系统 | 内置 Win11 原厂引导零改动，U 盘保留首位救砖入口 |
+| 引导 | OpenCore RELEASE 1.0.8，内置 NVMe ESP 主引导 + 外置 U 盘首位救砖 |
+| 双系统 | 内置 Win11 原厂引导零改动，外置 U 盘保留首位离线救砖基线 |
 
 ## 睡眠与待机
 
@@ -53,6 +53,9 @@
 - `0039`（`XeGfx` PM 基石）：六阶段 `i915_pm_ops` 调度与熔断状态机、修复 `PCI_POWERSTATE_D3_HOT=3` 进真硬件 D3hot（睡中直降 ~5 W）、默认常驻 `mode=3` 并嵌入 `mtl_dmc.bin`。
 - `0040`（`drm-kmod` `s2idle` 保活 GT RC6）：在 `intel_gt_pm.c` 补齐 `ACPI_STATE_S3` 早退分支，在 `mode=2/3` S0ix 挂起时保活 GT RC6（恢复 `XCPM C2: 99%`，睡中再降 ~1 W）。
 - 配合既有增量补丁 `0005`/`0007`/`0008`/`0009`/`0018`/`0019` 构成完整核显 S0ix 睡眠闭环，详情与应用顺序见 [patches/README.md](../patches/README.md)。
+- **第二批待补导出项（待测试机联机后补齐独立补丁）**：
+  - `linux_idr.c`：`idr_preload()` 在 `sched_pin()` 关抢占临界区调用 `malloc(..., M_WAITOK)` 前后对称执行 `sched_unpin()/sched_pin()` 并重取 `DPCPU_GET(linux_idr_cache)`，根治启动期偶发 `thread_invoke: preemption_level 1` 内核 Panic；
+  - `XeGfxAccel` Cand 1 + 阶段 1b：睡前 `drain_flips` 排空与醒后 `15 s` latch 宽限窗防自废加固（`debug.xegfxaccel_iop_xe_latch_ms` 默认 `60 ms` + `nvXeTryRecoverUncertain()` 恢复），防止偶发单次 `25 ms` latch 超时永久自废零拷贝退回线性花屏。
 
 ## 桌面流畅度
 
@@ -104,12 +107,21 @@
 - **硬件采样与音频质量**：硬件 PDM 升级至 ACE 1.5 高性能 **`3.84 MHz / OSR=80 / 195-tap FIR`**（原始静默底噪 `-82.1 dBFS`），HAL 侧执行双麦相干平均 `0.5*(L+R)`、二阶 Butterworth `110 Hz` 高通 + `10 kHz` 低通滤波、默认 `+30.0 dB` 校准增益与软限幅。语音备忘录实测人声清晰、零削波（峰值 `-13.1 dBFS`、语音 RMS `-24.4..-28.5 dBFS`、安静段 `-46.9 dBFS`）。
 - **S0ix 零退化验收**：`ArlDmic.kext` 在 `setPowerState(0)` 睡前自动停流并下电 DSP；实机 S0ix 短睡验证维持 `IOPMSystemSleepType=7`、`Last SLP_S0 blockers at halt` 精确保持原有 11 项（零新增阻塞域），唤醒后内建扬声器与全双工 DMIC 均直接正常工作。
 
+## CPU 电源管理与能效调优（ThinkBookHWPFix v1.1.1 + CPUFriend v1.0.4）
+
+针对 Core Ultra 9 285H（Arrow Lake-H）在原版 XCPM（按 `100 MHz/unit` 写 `max=54`）下因 `IA32_HWP_CAPABILITIES (MSR 0x771)` 异构非线性刻度（P-core `hi=87` ≈ `62.1 MHz/unit`、E-core `hi=63` ≈ `71.4 MHz/unit`、LP-E `hi=25` `100 MHz/unit`）导致 P-core 被锁死在 `3.23–3.25 GHz`、E-core 被锁死在 `3.78 GHz` 的问题，采用自研 Lilu 插件 `ThinkBookHWPFix v1.1.1` 配合 `CPUFriend v1.3.0 + CPUFriendDataProvider v1.0.4`（M3 平衡分档）无损修正（详见 [kexts/ThinkBookHWPFix/README.md](../kexts/ThinkBookHWPFix/README.md)）：
+
+- **无损机制**：通过 5 字节 `routeFunctionShort` 挂接 `xcpm_set_pstate`，引入 `lastRawReq / gLastRawPkg` 原始 XCPM 值幂等缓存根除 `lowpowermode=1` 二次缩放；默认固化 M3 平衡策略（`per_core=1` 清零 `MSR 0x774` bit 42 并继承包级上限、`desired_zero=1` 硬件自主选频、`epp_override=-1` 保留 `CPUFriendDataProvider v1.0.4` 全局 `EPP=0x68`、`PB=6`、`KERNEL=0x38`、`THRU_TIER2=0x48`、`BACKGROUND=0xC0`、`lpm_ratio=28`），支持 `sysctl debug.arlhwp.*` 在线观测/切换及 `-arlhwpoff` 紧急回退。
+- **285H 实测能效**：满载解锁 P-core `3.25 → 4.88–4.99 GHz`（16 核 `83.28 W`）、E-core `3.78 → 4.45–4.48 GHz`；M3 平衡定版常规桌面均频 **`1392–1622 MHz @ 16.37–16.70 W`**（4 进程突发 `11.80M ops`，达满血 `M1` 95.9%）；`lowpowermode=1` 严格钳位 `HWP_PKG=45` / P-core `45` / E-core `39` 且零二次放大，开机看门狗（`elapsed_s=126`）一次通过、零新增 `.panic`。
+- **型号边界**：Core Ultra 5 225H 等不同批次型号的 HWP 刻度与功率曲线不同，切勿直接盲目套用，须结合 `sysctl debug.arlhwp.status` 实机核验。
+
 ## 硬件状态
 
 | 状态 | 功能 |
 | :--- | :--- |
-| ✅ 已可用 | Arc 140T 硬件加速、B1 跨重启亮度记忆、C1 硬件光标、动态 PSR1、DMC DC5 压降 |
+| ✅ 已可用 | Arc 140T 硬件加速、B1 跨重启亮度记忆、C1 硬件光标、动态 PSR1、DMC DC5 压降（用户态模板与开关见 [config/gpubundles/](../config/gpubundles/README.md)） |
 | ✅ 已可用 | 独立媒体 GT1 + Vulkan Video + VideoToolbox 硬件解码（H.264 / HEVC 8&10-bit / AV1 / VP9） |
+| ✅ 已可用 | CPU HWP 异构刻度修正与 M3 平衡能效分档（[ThinkBookHWPFix v1.1.1](../kexts/ThinkBookHWPFix/README.md) + `CPUFriend v1.3.0` / `CPUFriendDataProvider v1.0.4`） |
 | ✅ 已可用 | I219-V 板载有线 S0ix、BE200 Wi-Fi 7、BE200 蓝牙 v2.5.3 |
 | ✅ 已可用 | ALC257 声卡（SimpleHDA + AppleALC）与内建 PDM 阵列麦克风（ArlDmic v1.0.0 全双工） |
 | ✅ 已可用 | Goodix GXTP5100 GPIO 中断触控板、LPSS D3 PM、唤醒与手势 |
