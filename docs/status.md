@@ -1,6 +1,6 @@
 # 硬件与实测记录
 
-> 本页保存详细技术档案；项目首页只保留关键结论。最后更新：2026-12-09。
+> 本页保存详细技术档案；项目首页只保留关键结论。最后更新：2026-12-26。
 
 ## 实测基线
 
@@ -46,6 +46,13 @@
 ### 唤醒链路
 
 `SSDT-ECWAKE-ThinkBook.aml`（`ECWK`）+ `ThinkBookECWake v1.2.2` 在睡前排空 `_Q47`，醒后执行 25 ms EC 响应等待，并配合 `mode=3` S0ix 默认行为。
+
+### 图形 S0ix PM 基石补丁
+
+- `0038`（`XeGfxDisplay` Stage 3d）：注册 `kXeFBPowerStates[3]`、透传 `setPowerState()`、在 `'pwrs'` 显式派发 `WillSleep`/`DidWake` 并以 `fBlanked` 防止睡中背光反弹。
+- `0039`（`XeGfx` PM 基石）：六阶段 `i915_pm_ops` 调度与熔断状态机、修复 `PCI_POWERSTATE_D3_HOT=3` 进真硬件 D3hot（睡中直降 ~5 W）、默认常驻 `mode=3` 并嵌入 `mtl_dmc.bin`。
+- `0040`（`drm-kmod` `s2idle` 保活 GT RC6）：在 `intel_gt_pm.c` 补齐 `ACPI_STATE_S3` 早退分支，在 `mode=2/3` S0ix 挂起时保活 GT RC6（恢复 `XCPM C2: 99%`，睡中再降 ~1 W）。
+- 配合既有增量补丁 `0005`/`0007`/`0008`/`0009`/`0018`/`0019` 构成完整核显 S0ix 睡眠闭环，详情与应用顺序见 [patches/README.md](../patches/README.md)。
 
 ## 桌面流畅度
 

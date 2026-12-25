@@ -1,0 +1,1366 @@
+Subject: [PATCH 0039] XeGfx: add S0ix 6-stage i915 PM framework, PCI D3hot mapping, and persistent mode=3 sleep
+
+Implements the S0ix sleep state machine (xg_sleep_sm.h), 6-stage i915 PM
+suspend/resume bridge (xg_i915_pm.c), root-domain sleep notifier & sysctl
+controls (defaulting to persistent mode=3 in xg_kext.cpp), ioctl drain gate
+(xg_fd.cpp), and PCI D3hot/D3cold power-state normalization (xg_pci.c). Also
+embeds mtl_dmc.bin alongside mtl_guc_70.bin in tools/link.sh for DC5/S0ix.
+
+Baseline & apply order: ArrowWhatever (555fbb2f3c29, gpu/xegfx); apply before
+0005, 0008, 0009, 0012, and 0018. Build note: compile shim/src/i915/xg_i915_pm.c
+with the i915 object flags and link it into XeGfx.kext.
+---
+--- /dev/null
++++ b/shim/include/xg_sleep_sm.h
+@@ -0,0 +1,310 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef XG_SLEEP_SM_H
++#define XG_SLEEP_SM_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#include <stdint.h>
++
++#define XG_SLEEP_ACCEL_ABI_VER 1u
++
++enum xg_sleep_mode {
++	XG_SLEEP_MODE_OFF        = 0,
++	XG_SLEEP_MODE_DRAIN_ONLY = 1,
++	XG_SLEEP_MODE_I915_PM         = 2,
++	XG_SLEEP_MODE_I915_PM_PERSIST = 3
++};
++
++enum xg_sleep_state {
++	XG_SL_RUNNING   = 0,
++	XG_SL_DRAINING  = 1,
++	XG_SL_DRAINED   = 2,
++	XG_SL_TIMEOUT   = 3,
++	XG_SL_RESUMING  = 4,
++	XG_SL_SUSPENDED = 5,
++	XG_SL_PM_FAIL   = 6
++};
++
++enum xg_sleep_event {
++	XG_EV_CAN_SLEEP      = 1,
++	XG_EV_WILL_SLEEP     = 2,
++	XG_EV_WILL_NOT_SLEEP = 3,
++	XG_EV_WILL_POWER_ON  = 4,
++	XG_EV_HAS_POWERED_ON = 5,
++	XG_EV_WILL_POWER_OFF = 6,
++	XG_EV_WILL_RESTART   = 7,
++	XG_EV_DISP_PWRS_OFF  = 8,
++	XG_EV_DISP_PWRS_ON   = 9
++};
++
++struct xg_accel_drain_info {
++	uint32_t flips_completed;
++	uint32_t flips_canceled;
++	uint32_t q_depth;
++	uint32_t busy;
++	uint32_t unsignaled;
++	uint32_t present_active;
++	uint32_t dur_us;
++	int32_t  rc;
++};
++
++struct xg_accel_sleep_ops {
++	uint32_t abi_ver;
++	int (*drain_flips)(uint32_t timeout_ms, struct xg_accel_drain_info *out);
++	void (*resume_flips)(void);
++};
++
++struct xg_sleep_sm {
++	int      mode;
++	int      state;
++	uint32_t cycle_id;
++	int      gate_closed;
++	int      armed_in_cycle;
++	int      drained_in_cycle;
++	int      skip_powerdown;
++	uint32_t will_sleep_cnt;
++	uint32_t will_not_sleep_cnt;
++	uint32_t will_power_on_cnt;
++	uint32_t has_powered_on_cnt;
++	uint32_t dup_will_sleep;
++	uint32_t dup_resume;
++	uint32_t drain_ok_count;
++	uint32_t drain_timeout_count;
++	uint32_t late_exec_blocked;
++	uint32_t late_flips_canceled;
++	uint32_t disp_off_cnt;
++	uint32_t disp_wake_cnt;
++	int      pm_armed_in_cycle;
++	int      pm_suspended;
++	uint32_t pm_ok_count;
++	uint32_t pm_fail_count;
++	uint32_t pm_rollback_count;
++};
++
++static inline void
++xg_sleep_sm_init(struct xg_sleep_sm *sm)
++{
++	uint8_t *p = (uint8_t *)sm;
++	for (uint32_t i = 0; i < sizeof(*sm); i++)
++		p[i] = 0;
++	sm->state = XG_SL_RUNNING;
++	sm->mode = XG_SLEEP_MODE_I915_PM_PERSIST;
++}
++
++static inline int
++xg_sleep_sm_set_mode(struct xg_sleep_sm *sm, int mode)
++{
++	if (mode == XG_SLEEP_MODE_I915_PM_PERSIST)
++		sm->mode = XG_SLEEP_MODE_I915_PM_PERSIST;
++	else if (mode == XG_SLEEP_MODE_I915_PM)
++		sm->mode = XG_SLEEP_MODE_I915_PM;
++	else if (mode == XG_SLEEP_MODE_DRAIN_ONLY)
++		sm->mode = XG_SLEEP_MODE_DRAIN_ONLY;
++	else
++		sm->mode = XG_SLEEP_MODE_OFF;
++	return sm->mode;
++}
++
++/* Returns 1 if caller should execute bounded drain, 0 otherwise (off or duplicate WillSleep). */
++static inline int
++xg_sleep_sm_on_will_sleep(struct xg_sleep_sm *sm)
++{
++	sm->will_sleep_cnt++;
++	if (sm->state == XG_SL_DRAINING || sm->state == XG_SL_DRAINED ||
++	    sm->state == XG_SL_TIMEOUT || sm->state == XG_SL_SUSPENDED ||
++	    sm->state == XG_SL_PM_FAIL) {
++		sm->dup_will_sleep++;
++		return 0;
++	}
++	sm->cycle_id++;
++	sm->drained_in_cycle = 0;
++	sm->skip_powerdown = 0;
++	sm->pm_suspended = 0;
++	if (sm->mode == XG_SLEEP_MODE_DRAIN_ONLY || sm->mode == XG_SLEEP_MODE_I915_PM ||
++	    sm->mode == XG_SLEEP_MODE_I915_PM_PERSIST) {
++		sm->armed_in_cycle = 1;
++		sm->pm_armed_in_cycle = (sm->mode == XG_SLEEP_MODE_I915_PM ||
++		    sm->mode == XG_SLEEP_MODE_I915_PM_PERSIST) ? 1 : 0;
++		sm->gate_closed = 1;
++		sm->state = XG_SL_DRAINING;
++		return 1;
++	}
++	sm->armed_in_cycle = 0;
++	sm->pm_armed_in_cycle = 0;
++	sm->gate_closed = 0;
++	sm->state = XG_SL_DRAINED;
++	return 0;
++}
++
++/* Returns 1 if caller must immediately unlock gate / resume accel flips (on timeout/fail). */
++static inline int
++xg_sleep_sm_on_drain_done(struct xg_sleep_sm *sm, int ok)
++{
++	sm->drained_in_cycle = 1;
++	if (ok) {
++		sm->drain_ok_count++;
++		sm->state = XG_SL_DRAINED;
++		sm->skip_powerdown = 0;
++		return 0;
++	}
++	sm->drain_timeout_count++;
++	sm->state = XG_SL_TIMEOUT;
++	sm->skip_powerdown = 1;
++	sm->gate_closed = 0;
++	sm->armed_in_cycle = 0;
++	sm->pm_armed_in_cycle = 0;
++	sm->mode = XG_SLEEP_MODE_OFF;
++	return 1;
++}
++
++/* Returns 1 if caller must immediately unlock gate / resume accel flips (after rollback on PM failure). */
++static inline int
++xg_sleep_sm_on_pm_suspend_done(struct xg_sleep_sm *sm, int ok)
++{
++	if (ok) {
++		sm->pm_ok_count++;
++		sm->pm_suspended = 1;
++		sm->state = XG_SL_SUSPENDED;
++		return 0;
++	}
++	sm->pm_fail_count++;
++	sm->pm_rollback_count++;
++	sm->pm_suspended = 0;
++	sm->pm_armed_in_cycle = 0;
++	sm->armed_in_cycle = 0;
++	sm->gate_closed = 0;
++	sm->skip_powerdown = 1;
++	sm->state = XG_SL_PM_FAIL;
++	sm->mode = XG_SLEEP_MODE_OFF;
++	return 1;
++}
++
++/* Returns 1 if caller needs to resume accel flips & wake gate waiters. */
++static inline int
++xg_sleep_sm_on_will_not_sleep_ex(struct xg_sleep_sm *sm, int *need_pm_resume)
++{
++	int pm = sm->pm_suspended ? 1 : 0;
++	int need_resume = (sm->armed_in_cycle || pm) ? 1 : 0;
++	sm->will_not_sleep_cnt++;
++	if (sm->skip_powerdown)
++		sm->mode = XG_SLEEP_MODE_OFF;
++	else if ((need_resume || sm->state != XG_SL_RUNNING) &&
++	    sm->mode != XG_SLEEP_MODE_I915_PM_PERSIST)
++		sm->mode = XG_SLEEP_MODE_OFF;
++	sm->pm_suspended = 0;
++	sm->pm_armed_in_cycle = 0;
++	sm->gate_closed = 0;
++	sm->armed_in_cycle = 0;
++	sm->state = XG_SL_RUNNING;
++	if (need_pm_resume)
++		*need_pm_resume = pm;
++	return need_resume;
++}
++
++static inline int
++xg_sleep_sm_on_will_not_sleep(struct xg_sleep_sm *sm)
++{
++	return xg_sleep_sm_on_will_not_sleep_ex(sm, 0);
++}
++
++/* Returns 1 if caller needs to resume accel flips & wake gate waiters. */
++static inline int
++xg_sleep_sm_on_will_power_on_ex(struct xg_sleep_sm *sm, int *need_pm_resume)
++{
++	sm->will_power_on_cnt++;
++	if (sm->state == XG_SL_RUNNING || sm->state == XG_SL_RESUMING) {
++		sm->dup_resume++;
++		if (need_pm_resume)
++			*need_pm_resume = 0;
++		return 0;
++	}
++	int pm = sm->pm_suspended ? 1 : 0;
++	int need_resume = (sm->armed_in_cycle || pm) ? 1 : 0;
++	sm->pm_suspended = 0;
++	sm->pm_armed_in_cycle = 0;
++	sm->gate_closed = 0;
++	sm->armed_in_cycle = 0;
++	sm->state = XG_SL_RESUMING;
++	if (sm->mode != XG_SLEEP_MODE_I915_PM_PERSIST)
++		sm->mode = XG_SLEEP_MODE_OFF;
++	if (need_pm_resume)
++		*need_pm_resume = pm;
++	return need_resume;
++}
++
++static inline int
++xg_sleep_sm_on_will_power_on(struct xg_sleep_sm *sm)
++{
++	return xg_sleep_sm_on_will_power_on_ex(sm, 0);
++}
++
++/* Returns 1 if WillPowerOn was skipped and fallback resume is needed now. */
++static inline int
++xg_sleep_sm_on_has_powered_on_ex(struct xg_sleep_sm *sm, int *need_pm_resume)
++{
++	sm->has_powered_on_cnt++;
++	if (sm->state == XG_SL_RUNNING) {
++		sm->dup_resume++;
++		if (need_pm_resume)
++			*need_pm_resume = 0;
++		return 0;
++	}
++	int pm = sm->pm_suspended ? 1 : 0;
++	int need_resume = (sm->armed_in_cycle || pm) ? 1 : 0;
++	sm->pm_suspended = 0;
++	sm->pm_armed_in_cycle = 0;
++	sm->gate_closed = 0;
++	sm->armed_in_cycle = 0;
++	sm->state = XG_SL_RUNNING;
++	if (sm->mode != XG_SLEEP_MODE_I915_PM_PERSIST)
++		sm->mode = XG_SLEEP_MODE_OFF;
++	if (need_pm_resume)
++		*need_pm_resume = pm;
++	return need_resume;
++}
++
++static inline int
++xg_sleep_sm_on_has_powered_on(struct xg_sleep_sm *sm)
++{
++	return xg_sleep_sm_on_has_powered_on_ex(sm, 0);
++}
++
++/* Unconditional unlock on shutdown / restart. Returns 1 if gate/flips were held. */
++static inline int
++xg_sleep_sm_on_shutdown_ex(struct xg_sleep_sm *sm, int *need_pm_resume)
++{
++	int pm = sm->pm_suspended ? 1 : 0;
++	int need_resume = (sm->gate_closed || sm->armed_in_cycle || pm) ? 1 : 0;
++	sm->pm_suspended = 0;
++	sm->pm_armed_in_cycle = 0;
++	sm->gate_closed = 0;
++	sm->armed_in_cycle = 0;
++	sm->mode = XG_SLEEP_MODE_OFF;
++	sm->state = XG_SL_RUNNING;
++	if (need_pm_resume)
++		*need_pm_resume = pm;
++	return need_resume;
++}
++
++static inline int
++xg_sleep_sm_on_shutdown(struct xg_sleep_sm *sm)
++{
++	return xg_sleep_sm_on_shutdown_ex(sm, 0);
++}
++
++static inline void
++xg_sleep_sm_on_disp_pwrs(struct xg_sleep_sm *sm, int on)
++{
++	if (on)
++		sm->disp_wake_cnt++;
++	else
++		sm->disp_off_cnt++;
++}
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* XG_SLEEP_SM_H */
+--- a/shim/include/xg_i915.h
++++ b/shim/include/xg_i915.h
+@@ -74,6 +74,25 @@
+ int xg_scanout_ggtt_map(unsigned long long size, unsigned long long pa, unsigned long long *ggtt_out);
+ int xg_scanout_ggtt_unmap(unsigned long long ggtt_offset, unsigned long long size);
+ 
++struct xg_i915_pm_trace {
++	int		stage_reached;
++	int		rollback_ran;
++	int		dstate_pre;
++	int		dstate_post_susp;
++	int		dstate_post_early;
++	int		dstate_post_res;
++	int		post_wedged;
++	int		prep_entered, prep_rc;   unsigned int prep_us;
++	int		susp_entered, susp_rc;   unsigned int susp_us;
++	int		slat_entered, slat_rc;   unsigned int slat_us;
++	int		rear_entered, rear_rc;   unsigned int rear_us;
++	int		res_entered,  res_rc;    unsigned int res_us;
++	int		comp_entered, comp_rc;   unsigned int comp_us;
++};
++
++int xg_i915_pm_suspend(struct xg_i915_pm_trace *tr);
++int xg_i915_pm_resume(struct xg_i915_pm_trace *tr);
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- /dev/null
++++ b/shim/src/i915/xg_i915_pm.c
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: MIT
++#include <linux/pci.h>
++#include <linux/device.h>
++#include <linux/pm.h>
++#include <linux/ktime.h>
++#include <linux/string.h>
++#include <linux/compat.h>
++
++#include <dev/pci/pcivar.h>
++
++#include "i915_drv.h"
++#include "gt/intel_gt.h"
++
++#include "xg_i915.h"
++#include "xg_dma.h"
++
++static struct pci_dev *
++xg_pm_find_pdev(struct drm_i915_private **i915_out)
++{
++	struct pci_dev *pdev = NULL;
++
++	while ((pdev = lkpi_pci_get_device(PCI_VENDOR_ID_INTEL, PCI_ANY_ID, pdev)) != NULL) {
++		struct drm_i915_private *i915 = pdev_to_i915(pdev);
++		if (i915 != NULL) {
++			if (i915_out)
++				*i915_out = i915;
++			return (pdev);
++		}
++	}
++	return (NULL);
++}
++
++int
++xg_i915_pm_suspend(struct xg_i915_pm_trace *tr)
++{
++	struct drm_i915_private *i915 = NULL;
++	struct pci_dev *pdev;
++	const struct dev_pm_ops *pm;
++	uint64_t t0;
++
++	if (tr == NULL)
++		return (-EINVAL);
++	memset(tr, 0, sizeof(*tr));
++	tr->dstate_pre = -1;
++	tr->dstate_post_susp = -1;
++	tr->dstate_post_early = -1;
++	tr->dstate_post_res = -1;
++
++	pdev = xg_pm_find_pdev(&i915);
++	if (pdev == NULL || i915 == NULL || pdev->pdrv == NULL || pdev->pdrv->driver.pm == NULL)
++		return (-ENODEV);
++	pm = pdev->pdrv->driver.pm;
++
++	linux_set_current(curthread);
++	xg_dma_acpi_set_target_state(0);
++	tr->dstate_pre = pci_get_powerstate(pdev->dev.bsddev);
++
++	if (pm->prepare != NULL) {
++		t0 = (uint64_t)ktime_get_ns();
++		tr->prep_entered = 1;
++		tr->stage_reached = 1;
++		tr->prep_rc = (pm->prepare)(&pdev->dev);
++		tr->prep_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++		if (tr->prep_rc != 0)
++			return (tr->prep_rc);
++	}
++
++	if (pm->suspend != NULL) {
++		t0 = (uint64_t)ktime_get_ns();
++		tr->susp_entered = 1;
++		tr->stage_reached = 2;
++		tr->susp_rc = (pm->suspend)(&pdev->dev);
++		tr->susp_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++		if (tr->susp_rc != 0) {
++			tr->rollback_ran = 1;
++			if (pm->complete != NULL) {
++				t0 = (uint64_t)ktime_get_ns();
++				tr->comp_entered = 1;
++				(pm->complete)(&pdev->dev);
++				tr->comp_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++			}
++			return (tr->susp_rc);
++		}
++	}
++
++	if (pm->suspend_late != NULL) {
++		t0 = (uint64_t)ktime_get_ns();
++		tr->slat_entered = 1;
++		tr->stage_reached = 3;
++		tr->slat_rc = (pm->suspend_late)(&pdev->dev);
++		tr->slat_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++		if (tr->slat_rc != 0) {
++			tr->rollback_ran = 1;
++			if (pm->resume_early != NULL) {
++				t0 = (uint64_t)ktime_get_ns();
++				tr->rear_entered = 1;
++				tr->rear_rc = (pm->resume_early)(&pdev->dev);
++				tr->rear_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++			}
++			if (pm->resume != NULL) {
++				t0 = (uint64_t)ktime_get_ns();
++				tr->res_entered = 1;
++				tr->res_rc = (pm->resume)(&pdev->dev);
++				tr->res_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++			}
++			if (pm->complete != NULL) {
++				t0 = (uint64_t)ktime_get_ns();
++				tr->comp_entered = 1;
++				(pm->complete)(&pdev->dev);
++				tr->comp_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++			}
++			return (tr->slat_rc);
++		}
++	}
++
++	tr->dstate_post_susp = pci_get_powerstate(pdev->dev.bsddev);
++	return (0);
++}
++
++int
++xg_i915_pm_resume(struct xg_i915_pm_trace *tr)
++{
++	struct drm_i915_private *i915 = NULL;
++	struct pci_dev *pdev;
++	const struct dev_pm_ops *pm;
++	struct intel_gt *gt;
++	unsigned int i;
++	uint64_t t0;
++	int first_err = 0;
++
++	if (tr == NULL)
++		return (-EINVAL);
++	tr->dstate_post_early = -1;
++	tr->dstate_post_res = -1;
++	tr->post_wedged = 0;
++	tr->rear_entered = 0; tr->rear_rc = 0; tr->rear_us = 0;
++	tr->res_entered = 0;  tr->res_rc = 0;  tr->res_us = 0;
++	tr->comp_entered = 0; tr->comp_rc = 0; tr->comp_us = 0;
++
++	pdev = xg_pm_find_pdev(&i915);
++	if (pdev == NULL || i915 == NULL || pdev->pdrv == NULL || pdev->pdrv->driver.pm == NULL)
++		return (-ENODEV);
++	pm = pdev->pdrv->driver.pm;
++
++	linux_set_current(curthread);
++
++	if (pm->resume_early != NULL) {
++		t0 = (uint64_t)ktime_get_ns();
++		tr->rear_entered = 1;
++		tr->stage_reached = 4;
++		tr->rear_rc = (pm->resume_early)(&pdev->dev);
++		tr->rear_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++		if (tr->rear_rc != 0 && first_err == 0)
++			first_err = tr->rear_rc;
++	}
++	tr->dstate_post_early = pci_get_powerstate(pdev->dev.bsddev);
++
++	if (tr->rear_rc == 0 && pm->resume != NULL) {
++		t0 = (uint64_t)ktime_get_ns();
++		tr->res_entered = 1;
++		tr->stage_reached = 5;
++		tr->res_rc = (pm->resume)(&pdev->dev);
++		tr->res_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++		if (tr->res_rc != 0 && first_err == 0)
++			first_err = tr->res_rc;
++	}
++	tr->dstate_post_res = pci_get_powerstate(pdev->dev.bsddev);
++
++	if (pm->complete != NULL) {
++		t0 = (uint64_t)ktime_get_ns();
++		tr->comp_entered = 1;
++		tr->stage_reached = 6;
++		(pm->complete)(&pdev->dev);
++		tr->comp_us = (unsigned int)(((uint64_t)ktime_get_ns() - t0) / 1000ull);
++	}
++
++	for_each_gt(gt, i915, i)
++		if (intel_gt_is_wedged(gt))
++			tr->post_wedged |= (1 << i);
++
++	return (first_err);
++}
+--- a/shim/src/fbsd/xg_pci.c
++++ b/shim/src/fbsd/xg_pci.c
+@@ -1997,7 +1997,7 @@
+ 	case PCIM_PSTAT_D0:	return (PCI_POWERSTATE_D0);
+ 	case PCIM_PSTAT_D1:	return (PCI_POWERSTATE_D1);
+ 	case PCIM_PSTAT_D2:	return (PCI_POWERSTATE_D2);
+-	case PCIM_PSTAT_D3:	return (PCI_POWERSTATE_D3);
++	case PCIM_PSTAT_D3:	return (PCI_POWERSTATE_D3_HOT);
+ 	}
+ 	return (PCI_POWERSTATE_UNKNOWN);
+ }
+@@ -2005,18 +2005,22 @@
+ static int
+ xg_pci_set_powerstate_method(device_t dev, device_t child, int state)
+ {
++	extern int xg_sleep_count_xg_pci_set_powerstate_method;
++	__atomic_add_fetch(&xg_sleep_count_xg_pci_set_powerstate_method, 1, __ATOMIC_RELAXED);
+ 	pcicfgregs *cfg = &xg_pci_di(child)->pd.cfg;
+ 	int oldstate, highest, delay;
+ 	uint16_t status;
+ 
+ 	if (cfg->pp.pp_location == 0)
+ 		return (EOPNOTSUPP);
++	if (state == PCI_POWERSTATE_D3_COLD)
++		state = PCI_POWERSTATE_D3_HOT;
+ 	/* no write for no change; some devices misbehave on D3 -> D3 */
+ 	oldstate = PCI_GET_POWERSTATE(dev, child);
+ 	if (oldstate == state)
+ 		return (0);
+ 	highest = (oldstate > state) ? oldstate : state;
+-	delay = highest == PCI_POWERSTATE_D3 ? 10000 : highest == PCI_POWERSTATE_D2 ? 200 : 0;
++	delay = highest >= PCI_POWERSTATE_D3_HOT ? 10000 : highest == PCI_POWERSTATE_D2 ? 200 : 0;
+ 	status = (uint16_t)(PCI_READ_CONFIG(dev, child, cfg->pp.pp_location + PCIR_POWER_STATUS, 2) &
+ 	    ~PCIM_PSTAT_DMASK);
+ 	switch (state) {
+@@ -2033,7 +2037,7 @@
+ 			return (EOPNOTSUPP);
+ 		status |= PCIM_PSTAT_D2;
+ 		break;
+-	case PCI_POWERSTATE_D3:
++	case PCI_POWERSTATE_D3_HOT:
+ 		status |= PCIM_PSTAT_D3;
+ 		break;
+ 	default:
+--- a/shim/src/xnu/xg_fd.cpp
++++ b/shim/src/xnu/xg_fd.cpp
+@@ -23,6 +23,9 @@
+ #include <libkern/OSAtomic.h>
+ #include "xg_fd.h"
+ 
++extern "C" int xg_sleep_exec_enter(unsigned long cmd);
++extern "C" void xg_sleep_exec_exit(void);
++
+ /* XNU's struct selinfo is opaque to kexts; a zeroed one is valid, selrecord sets it up on first use */
+ #define XG_FD_SELINFO_SIZE 128
+ struct xg_fd_sel {
+@@ -262,9 +265,18 @@
+ 
+ 	if (inst < 0)
+ 		return (ENXIO);
++	const unsigned long nr = cmd & 0xff;
++	const bool sleep_gate = (nr == 0x69 || nr == 0x54);
++	if (sleep_gate) {
++		int gerr = xg_sleep_exec_enter(cmd);
++		if (gerr != 0)
++			return gerr;
++	}
+ 	xg_fd_rebase_wait(cmd, data, &sv);
+ 	error = xg_fd_ioctl_note(inst, cmd, xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, cmd, data, fflag)));
+ 	xg_fd_restore_wait(&sv);
++	if (sleep_gate)
++		xg_sleep_exec_exit();
+ 	return (error);
+ }
+ 
+@@ -298,9 +310,21 @@
+ 		const uint64_t t0 = mach_absolute_time();
+ 		uint64_t ns;
+ 
+-		xg_fd_rebase_wait(cmd, buf, &sv);
+-		error = xg_fd_ioctl_note(inst, cmd, xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, cmd, buf, 0)));
+-		xg_fd_restore_wait(&sv);
++		const unsigned long nr = cmd & 0xff;
++		const bool sleep_gate = (nr == 0x69 || nr == 0x54);
++		int gated = 0;
++		if (sleep_gate) {
++			error = xg_sleep_exec_enter(cmd);
++			if (error == 0)
++				gated = 1;
++		}
++		if (error == 0) {
++			xg_fd_rebase_wait(cmd, buf, &sv);
++			error = xg_fd_ioctl_note(inst, cmd, xg_fd_ioctl_errno(xg_fd_dev_ioctl(inst, cmd, buf, 0)));
++			xg_fd_restore_wait(&sv);
++		}
++		if (gated)
++			xg_sleep_exec_exit();
+ 		if ((cmd & 0xff) == 0x69) {
+ 			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+ 			xg_eb_outer(ns);
+--- a/shim/src/xnu/xg_kext.cpp
++++ b/shim/src/xnu/xg_kext.cpp
+@@ -17,6 +17,7 @@
+ #include <IOKit/IONVRAM.h>
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/pci/IOPCIDevice.h>
++#include <IOKit/pwr_mgt/RootDomain.h>
+ #include <architecture/i386/pio.h>
+ #include <kern/thread_call.h>
+ #include <kern/thread.h>
+@@ -31,6 +32,7 @@
+ #include "xg_i915.h"
+ #include "xg_fd.h"
+ #include "xg_vmap.h"
++#include "xg_sleep_sm.h"
+ 
+ extern "C" {
+ void xg_start_stage(int stage);
+@@ -38,6 +40,10 @@
+ int xg_pci_xnu_start(void *iopcidevice);
+ void xg_newbus_dump(void);
+ void xg_unimpl(const char *name) __attribute__((__noreturn__));
++struct drm_i915_private;
++struct drm_i915_private *xg_i915_dev(void);
++int xg_sleep_exec_enter(unsigned long cmd);
++void xg_sleep_exec_exit(void);
+ int xg_display_disp_level(void);
+ unsigned int xg_display_vbt_get(const void **data);
+ int xg_display_children_get(const void **data, unsigned int *child_size);
+@@ -209,12 +215,445 @@
+ static IOSimpleLock *gLogLock;
+ static IOLock *gSnapLock;	/* GGTT entry behind PLANE_SURF_1_A at probe time, 0 if unknown */
+ 
++
++/* ============================================================================
++ * Candidate 1: Unified sleep timeline, selective exec gate & bounded drain
++ * ============================================================================ */
++struct xg_sleep_tl_entry {
++	uint32_t seq;
++	uint32_t cycle;
++	uint64_t t_us;
++	uint64_t arg1;
++	int64_t  arg2;
++	uint32_t dur_us;
++	char     layer[8];
++	char     ev[24];
++};
++
++#define XG_SLEEP_TL_CAP 256
++static struct xg_sleep_tl_entry gSleepTl[XG_SLEEP_TL_CAP];
++static uint32_t gSleepTlSeq = 0;
++static IOSimpleLock *gSleepLogLock = nullptr;
++static IOLock *gSleepGateLock = nullptr;
++static struct xg_sleep_sm gSleepSm;
++static volatile int gSleepGateClosed = 0;
++static int gSleepActiveExec = 0;
++static int gSleepDrainTimeoutMs = 1500;
++static struct xg_accel_sleep_ops gSleepAccelOps = { 0, nullptr, nullptr };
++static IONotifier *gSleepNotifier = nullptr;
++static uint64_t gSleepBootAbs = 0;
++
++static uintptr_t gSleepPreI915 = 0, gSleepPostI915 = 0;
++static int gSleepPreMinor = -1, gSleepPostMinor = -1;
++static int gSleepIdentityMatch = -1;
++static uint32_t gSleepLastDurUs = 0, gSleepLastFences = 0;
++static int gSleepLastIdle = -1, gSleepLastRc = 0;
++static struct xg_accel_drain_info gSleepLastAccel = {};
++static int gSleepHasAccelOps = 0;
++static struct xg_i915_pm_trace gSleepLastPm = {};
++
++static uint64_t
++xg_sleep_now_us(void)
++{
++	uint64_t now = mach_absolute_time();
++	uint64_t ns = 0;
++	if (gSleepBootAbs == 0)
++		gSleepBootAbs = now;
++	if (now > gSleepBootAbs)
++		absolutetime_to_nanoseconds(now - gSleepBootAbs, &ns);
++	return ns / 1000ull;
++}
++
++static void
++xg_sleep_tl_add(const char *layer, const char *ev, uint64_t arg1, int64_t arg2, uint32_t dur_us)
++{
++	if (!gSleepLogLock)
++		return;
++	uint64_t t_us = xg_sleep_now_us();
++	IOInterruptState is = IOSimpleLockLockDisableInterrupt(gSleepLogLock);
++	uint32_t seq = gSleepTlSeq++;
++	struct xg_sleep_tl_entry *e = &gSleepTl[seq % XG_SLEEP_TL_CAP];
++	e->seq = seq;
++	e->cycle = gSleepSm.cycle_id;
++	e->t_us = t_us;
++	e->arg1 = arg1;
++	e->arg2 = arg2;
++	e->dur_us = dur_us;
++	strlcpy(e->layer, layer ? layer : "?", sizeof(e->layer));
++	strlcpy(e->ev, ev ? ev : "?", sizeof(e->ev));
++	IOSimpleLockUnlockEnableInterrupt(gSleepLogLock, is);
++}
++
++static const char *
++xg_sleep_state_name(int s)
++{
++	switch (s) {
++	case XG_SL_RUNNING:  return "RUNNING";
++	case XG_SL_DRAINING: return "DRAINING";
++	case XG_SL_DRAINED:  return "DRAINED";
++	case XG_SL_TIMEOUT:   return "TIMEOUT";
++	case XG_SL_RESUMING:  return "RESUMING";
++	case XG_SL_SUSPENDED: return "SUSPENDED";
++	case XG_SL_PM_FAIL:   return "PM_FAIL";
++	default:              return "UNKNOWN";
++	}
++}
++
++extern "C" int
++xg_sleep_exec_enter(unsigned long cmd)
++{
++	if (!gSleepGateLock)
++		return 0;
++	uint64_t dl_max = 0;
++	IOLockLock(gSleepGateLock);
++	if (!gSleepGateClosed) {
++		gSleepActiveExec++;
++		IOLockUnlock(gSleepGateLock);
++		return 0;
++	}
++	gSleepSm.late_exec_blocked++;
++	uint32_t blk = gSleepSm.late_exec_blocked;
++	if (blk <= 8 || (blk & 0x3f) == 0)
++		xg_sleep_tl_add("core", "late_exec", (uint64_t)(cmd & 0xff), (int64_t)blk, 0);
++	clock_interval_to_deadline(120, NSEC_PER_SEC, &dl_max);
++	while (gSleepGateClosed) {
++		uint64_t step = 0, now = mach_absolute_time();
++		if (now >= dl_max) {
++			IOLockUnlock(gSleepGateLock);
++			xg_sleep_tl_add("core", "exec_gate_tmo", (uint64_t)(cmd & 0xff), (int64_t)blk, 0);
++			return ETIMEDOUT;
++		}
++		clock_interval_to_deadline(200, NSEC_PER_MSEC, &step);
++		if (step > dl_max)
++			step = dl_max;
++		wait_result_t wr = IOLockSleepDeadline(gSleepGateLock, (void *)&gSleepGateClosed, step, THREAD_INTERRUPTIBLE);
++		if (wr == THREAD_INTERRUPTED && gSleepGateClosed) {
++			IOLockUnlock(gSleepGateLock);
++			return EINTR;
++		}
++	}
++	gSleepActiveExec++;
++	IOLockUnlock(gSleepGateLock);
++	return 0;
++}
++
++extern "C" void
++xg_sleep_exec_exit(void)
++{
++	if (!gSleepGateLock)
++		return;
++	IOLockLock(gSleepGateLock);
++	if (gSleepActiveExec > 0)
++		gSleepActiveExec--;
++	if (gSleepActiveExec == 0 && gSleepSm.state == XG_SL_DRAINING)
++		IOLockWakeup(gSleepGateLock, (void *)&gSleepActiveExec, false);
++	IOLockUnlock(gSleepGateLock);
++}
++
++static void
++xg_sleep_log_pm_stages(const struct xg_i915_pm_trace *tr, int is_resume)
++{
++	if (!is_resume) {
++		if (tr->prep_entered)
++			xg_sleep_tl_add("core", "pm_prepare", (uint64_t)(uint32_t)tr->dstate_pre, (int64_t)tr->prep_rc, tr->prep_us);
++		if (tr->susp_entered)
++			xg_sleep_tl_add("core", "pm_suspend", (uint64_t)(uint32_t)tr->stage_reached, (int64_t)tr->susp_rc, tr->susp_us);
++		if (tr->slat_entered)
++			xg_sleep_tl_add("core", "pm_suspend_late", (uint64_t)(uint32_t)tr->dstate_post_susp, (int64_t)tr->slat_rc, tr->slat_us);
++		if (tr->rollback_ran) {
++			if (tr->rear_entered)
++				xg_sleep_tl_add("core", "pm_rb_early", 0, (int64_t)tr->rear_rc, tr->rear_us);
++			if (tr->res_entered)
++				xg_sleep_tl_add("core", "pm_rb_resume", 0, (int64_t)tr->res_rc, tr->res_us);
++			if (tr->comp_entered)
++				xg_sleep_tl_add("core", "pm_rb_complete", 0, 0, tr->comp_us);
++		}
++		return;
++	}
++	if (tr->rear_entered)
++		xg_sleep_tl_add("core", "pm_resume_early", (uint64_t)(uint32_t)tr->dstate_post_early, (int64_t)tr->rear_rc, tr->rear_us);
++	if (tr->res_entered)
++		xg_sleep_tl_add("core", "pm_resume", (uint64_t)(uint32_t)tr->dstate_post_res, (int64_t)tr->res_rc, tr->res_us);
++	if (tr->comp_entered)
++		xg_sleep_tl_add("core", "pm_complete", (uint64_t)(uint32_t)tr->post_wedged, 0, tr->comp_us);
++}
++
++static int
++xg_sleep_do_pm_resume(const char *why)
++{
++	int rc = xg_i915_pm_resume(&gSleepLastPm);
++	xg_sleep_log_pm_stages(&gSleepLastPm, 1);
++	IOLog("XeGfx: i915 PM resume (%s): rc=%d d_early=%d d_res=%d wedged=%d rear=%d/%uus res=%d/%uus comp=%u us\n",
++	    why ? why : "?", rc, gSleepLastPm.dstate_post_early, gSleepLastPm.dstate_post_res,
++	    gSleepLastPm.post_wedged, gSleepLastPm.rear_rc, gSleepLastPm.rear_us,
++	    gSleepLastPm.res_rc, gSleepLastPm.res_us, gSleepLastPm.comp_us);
++	return rc;
++}
++
++static void
++xg_sleep_do_drain(void)
++{
++	uint64_t t0_us = xg_sleep_now_us();
++	struct xg_i915_state st = {};
++	int st_rc = xg_i915_state(&st);
++	uintptr_t i915_ptr = (uintptr_t)xg_i915_dev();
++
++	gSleepPreI915 = i915_ptr;
++	gSleepPreMinor = (st_rc == 0) ? st.render_minor : -1;
++	gSleepPostI915 = 0;
++	gSleepPostMinor = -1;
++	gSleepIdentityMatch = -1;
++
++	IOLockLock(gSleepGateLock);
++	int need_drain = xg_sleep_sm_on_will_sleep(&gSleepSm);
++	if (!need_drain) {
++		int mode = gSleepSm.mode;
++		int dup = (int)gSleepSm.dup_will_sleep;
++		IOLockUnlock(gSleepGateLock);
++		xg_sleep_tl_add("core", "WillSleep", (uint64_t)mode, (int64_t)dup, 0);
++		return;
++	}
++	gSleepGateClosed = 1;
++	struct xg_accel_sleep_ops ops = gSleepAccelOps;
++	int budget_ms = gSleepDrainTimeoutMs;
++	IOLockUnlock(gSleepGateLock);
++
++	if (budget_ms < 200) budget_ms = 200;
++	if (budget_ms > 10000) budget_ms = 10000;
++
++	xg_sleep_tl_add("core", "WillSleep_drain", (uint64_t)i915_ptr, (int64_t)gSleepPreMinor, 0);
++
++	/* 1) Drain XeGfxAccel flip worker & hold new flips */
++	struct xg_accel_drain_info ainfo = {};
++	int accel_rc = 0;
++	if (ops.drain_flips) {
++		uint32_t flip_budget = (uint32_t)(budget_ms / 3);
++		if (flip_budget < 300) flip_budget = 300;
++		accel_rc = ops.drain_flips(flip_budget, &ainfo);
++		gSleepLastAccel = ainfo;
++		gSleepHasAccelOps = 1;
++		IOLockLock(gSleepGateLock);
++		gSleepSm.late_flips_canceled = ainfo.flips_canceled;
++		IOLockUnlock(gSleepGateLock);
++		xg_sleep_tl_add("accel", "drain_flips", ((uint64_t)ainfo.q_depth << 32) | ainfo.flips_canceled,
++		    (int64_t)accel_rc, ainfo.dur_us);
++	} else {
++		gSleepHasAccelOps = 0;
++		xg_sleep_tl_add("core", "no_accel_ops", 0, 0, 0);
++	}
++
++	/* 2) Wait for in-flight execbuffer ioctls to finish */
++	uint64_t elapsed_ms = (xg_sleep_now_us() - t0_us) / 1000ull;
++	int rem_ms = budget_ms - (int)elapsed_ms;
++	if (rem_ms < 50) rem_ms = 50;
++	uint32_t exec_wait_ms = (uint32_t)(rem_ms > 500 ? 500 : rem_ms);
++	uint64_t exec_dl = 0;
++	clock_interval_to_deadline(exec_wait_ms, NSEC_PER_MSEC, &exec_dl);
++	IOLockLock(gSleepGateLock);
++	while (gSleepActiveExec > 0) {
++		if (mach_absolute_time() >= exec_dl)
++			break;
++		IOLockSleepDeadline(gSleepGateLock, (void *)&gSleepActiveExec, exec_dl, THREAD_UNINT);
++	}
++	int rem_exec = gSleepActiveExec;
++	IOLockUnlock(gSleepGateLock);
++	xg_sleep_tl_add("core", "exec_drained", (uint64_t)rem_exec, 0, (uint32_t)(xg_sleep_now_us() - t0_us));
++
++	/* 3) Wait for active i915 timeline fences & engine idle */
++	elapsed_ms = (xg_sleep_now_us() - t0_us) / 1000ull;
++	rem_ms = budget_ms - (int)elapsed_ms;
++	if (rem_ms < 50) rem_ms = 50;
++
++	unsigned int nfences = 0;
++	int snap_rc = 1;
++	void *snap = xg_i915_flip_snapshot();
++	if (snap != nullptr) {
++		snap_rc = xg_i915_flip_snap_wait(snap, (unsigned int)rem_ms, &nfences);
++		xg_i915_flip_snap_free(snap);
++	}
++	int idle = xg_i915_idle();
++	while (idle == 0) {
++		elapsed_ms = (xg_sleep_now_us() - t0_us) / 1000ull;
++		if ((int)elapsed_ms >= budget_ms)
++			break;
++		IOSleep(2);
++		idle = xg_i915_idle();
++	}
++
++	uint32_t dur_us = (uint32_t)(xg_sleep_now_us() - t0_us);
++	int ok = (accel_rc == 0 && rem_exec == 0 && (snap == nullptr || snap_rc == 1) && idle == 1) ? 1 : 0;
++	gSleepLastDurUs = dur_us;
++	gSleepLastFences = nfences;
++	gSleepLastIdle = idle;
++	gSleepLastRc = ok ? 0 : -ETIMEDOUT;
++
++	IOLockLock(gSleepGateLock);
++	int pm_armed = (ok && gSleepSm.pm_armed_in_cycle) ? 1 : 0;
++	int unlock_now = xg_sleep_sm_on_drain_done(&gSleepSm, ok);
++	if (unlock_now) {
++		gSleepGateClosed = 0;
++		IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++	}
++	IOLockUnlock(gSleepGateLock);
++
++	if (unlock_now && ops.resume_flips)
++		ops.resume_flips();
++
++	xg_sleep_tl_add("core", ok ? "drain_ok" : "drain_timeout",
++	    ((uint64_t)nfences << 16) | (uint64_t)(idle & 0xffff),
++	    (int64_t)gSleepLastRc, dur_us);
++	IOLog("XeGfx: sleep drain %s (cycle=%u dur=%u us accel_rc=%d exec=%d fences=%u snap_rc=%d idle=%d)\n",
++	    ok ? "OK" : "TIMEOUT", gSleepSm.cycle_id, dur_us, accel_rc, rem_exec, nfences, snap_rc, idle);
++
++	if (pm_armed) {
++		int pm_rc = xg_i915_pm_suspend(&gSleepLastPm);
++		xg_sleep_log_pm_stages(&gSleepLastPm, 0);
++		IOLog("XeGfx: i915 PM suspend: rc=%d st=%d rb=%d d_pre=%d d_susp=%d prep=%d/%uus susp=%d/%uus slat=%d/%uus\n",
++		    pm_rc, gSleepLastPm.stage_reached, gSleepLastPm.rollback_ran,
++		    gSleepLastPm.dstate_pre, gSleepLastPm.dstate_post_susp,
++		    gSleepLastPm.prep_rc, gSleepLastPm.prep_us,
++		    gSleepLastPm.susp_rc, gSleepLastPm.susp_us,
++		    gSleepLastPm.slat_rc, gSleepLastPm.slat_us);
++		IOLockLock(gSleepGateLock);
++		int pm_unlock = xg_sleep_sm_on_pm_suspend_done(&gSleepSm, pm_rc == 0);
++		if (pm_unlock) {
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++		}
++		IOLockUnlock(gSleepGateLock);
++		if (pm_unlock && ops.resume_flips)
++			ops.resume_flips();
++	}
++}
++
++static IOReturn
++xg_sleep_power_note(void *, void *, UInt32 msg, IOService *, void *, vm_size_t)
++{
++	if (!gSleepGateLock)
++		return kIOReturnSuccess;
++
++	switch (msg) {
++	case kIOMessageCanSystemSleep:
++		xg_sleep_tl_add("core", "CanSystemSleep", (uint64_t)gSleepSm.mode, (int64_t)gSleepSm.state, 0);
++		break;
++	case kIOMessageSystemWillSleep:
++		xg_sleep_do_drain();
++		break;
++	case kIOMessageSystemWillNotSleep: {
++		int need_pm = 0;
++		IOLockLock(gSleepGateLock);
++		int need_res = xg_sleep_sm_on_will_not_sleep_ex(&gSleepSm, &need_pm);
++		if (need_res && !need_pm) {
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++		}
++		void (*resume_fn)(void) = gSleepAccelOps.resume_flips;
++		IOLockUnlock(gSleepGateLock);
++		if (need_pm) {
++			xg_sleep_do_pm_resume("WillNotSleep");
++			IOLockLock(gSleepGateLock);
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++			IOLockUnlock(gSleepGateLock);
++		}
++		if (need_res && resume_fn)
++			resume_fn();
++		xg_sleep_tl_add("core", "WillNotSleep", ((uint64_t)need_pm << 8) | (uint64_t)need_res, 0, 0);
++		break;
++	}
++	case kIOMessageSystemWillPowerOn: {
++		int need_pm = 0;
++		IOLockLock(gSleepGateLock);
++		int need_res = xg_sleep_sm_on_will_power_on_ex(&gSleepSm, &need_pm);
++		if (need_res && !need_pm) {
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++		}
++		void (*resume_fn)(void) = gSleepAccelOps.resume_flips;
++		IOLockUnlock(gSleepGateLock);
++		if (need_pm) {
++			xg_sleep_do_pm_resume("WillPowerOn");
++			IOLockLock(gSleepGateLock);
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++			IOLockUnlock(gSleepGateLock);
++		}
++		if (need_res && resume_fn)
++			resume_fn();
++
++		struct xg_i915_state st = {};
++		int st_rc = xg_i915_state(&st);
++		gSleepPostI915 = (uintptr_t)xg_i915_dev();
++		gSleepPostMinor = (st_rc == 0) ? st.render_minor : -1;
++		gSleepIdentityMatch = (gSleepPreI915 != 0 && gSleepPostI915 == gSleepPreI915 &&
++		    gSleepPostMinor == gSleepPreMinor) ? 1 : 0;
++		xg_sleep_tl_add("core", "WillPowerOn", (uint64_t)gSleepPostI915,
++		    ((int64_t)need_pm << 16) | ((int64_t)gSleepIdentityMatch << 8) | (int64_t)need_res, 0);
++		IOLog("XeGfx: WillPowerOn (cycle=%u resume=%d pm=%d id_match=%d i915=0x%llx minor=%d)\n",
++		    gSleepSm.cycle_id, need_res, need_pm, gSleepIdentityMatch, (unsigned long long)gSleepPostI915, gSleepPostMinor);
++		break;
++	}
++	case kIOMessageSystemHasPoweredOn: {
++		int need_pm = 0;
++		IOLockLock(gSleepGateLock);
++		int need_res = xg_sleep_sm_on_has_powered_on_ex(&gSleepSm, &need_pm);
++		if (need_res && !need_pm) {
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++		}
++		void (*resume_fn)(void) = gSleepAccelOps.resume_flips;
++		int st_now = gSleepSm.state;
++		IOLockUnlock(gSleepGateLock);
++		if (need_pm) {
++			xg_sleep_do_pm_resume("HasPoweredOn");
++			IOLockLock(gSleepGateLock);
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++			IOLockUnlock(gSleepGateLock);
++		}
++		if (need_res && resume_fn)
++			resume_fn();
++		xg_sleep_tl_add("core", "HasPoweredOn", ((uint64_t)need_pm << 8) | (uint64_t)need_res, (int64_t)st_now, 0);
++		break;
++	}
++	case kIOMessageSystemWillPowerOff:
++	case kIOMessageSystemWillRestart: {
++		int need_pm = 0;
++		IOLockLock(gSleepGateLock);
++		int need_res = xg_sleep_sm_on_shutdown_ex(&gSleepSm, &need_pm);
++		if (need_res && !need_pm) {
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++		}
++		void (*resume_fn)(void) = gSleepAccelOps.resume_flips;
++		IOLockUnlock(gSleepGateLock);
++		if (need_pm) {
++			xg_sleep_do_pm_resume(msg == kIOMessageSystemWillRestart ? "WillRestart" : "WillPowerOff");
++			IOLockLock(gSleepGateLock);
++			gSleepGateClosed = 0;
++			IOLockWakeup(gSleepGateLock, (void *)&gSleepGateClosed, false);
++			IOLockUnlock(gSleepGateLock);
++		}
++		if (need_res && resume_fn)
++			resume_fn();
++		xg_sleep_tl_add("core", msg == kIOMessageSystemWillRestart ? "WillRestart" : "WillPowerOff",
++		    ((uint64_t)need_pm << 8) | (uint64_t)need_res, 0, 0);
++		break;
++	}
++	default:
++		break;
++	}
++	return kIOReturnSuccess;
++}
++
+ bool
+ XeGfxResident::start(IOService *provider)
+ {
+ 	if (!IOService::start(provider))
+ 		return false;
+ 	gResident = this;
++	if (!gSleepNotifier)
++		gSleepNotifier = registerPrioritySleepWakeInterest(xg_sleep_power_note, this, nullptr);
+ 	registerService();
+ 	return true;
+ }
+@@ -333,6 +772,41 @@
+ 	}
+ 	if (name && name->isEqualTo("xgFlipSnapFree")) {
+ 		xg_i915_flip_snap_free(p1);
++		return kIOReturnSuccess;
++	}
++	/* "xgSleepEvent" (const char *layer, const char *ev, u64 arg1, s64 arg2) */
++	if (name && name->isEqualTo("xgSleepEvent")) {
++		const char *layer = (const char *)p1;
++		const char *ev = (const char *)p2;
++		uint64_t a1 = (uint64_t)(uintptr_t)p3;
++		int64_t a2 = (int64_t)(intptr_t)p4;
++		if (gSleepGateLock && layer && strcmp(layer, "disp") == 0 && ev) {
++			if (strcmp(ev, "pwrs_off_begin") == 0) {
++				IOLockLock(gSleepGateLock);
++				xg_sleep_sm_on_disp_pwrs(&gSleepSm, 0);
++				IOLockUnlock(gSleepGateLock);
++			} else if (strcmp(ev, "pwrs_wake_end") == 0) {
++				IOLockLock(gSleepGateLock);
++				xg_sleep_sm_on_disp_pwrs(&gSleepSm, 1);
++				IOLockUnlock(gSleepGateLock);
++			}
++		}
++		xg_sleep_tl_add(layer, ev, a1, a2, 0);
++		return kIOReturnSuccess;
++	}
++	/* "xgSleepRegisterAccel" (const struct xg_accel_sleep_ops *ops or nullptr to unregister) */
++	if (name && name->isEqualTo("xgSleepRegisterAccel") && gSleepGateLock) {
++		const struct xg_accel_sleep_ops *ops = (const struct xg_accel_sleep_ops *)p1;
++		if (ops && ops->abi_ver != XG_SLEEP_ACCEL_ABI_VER)
++			return kIOReturnBadArgument;
++		IOLockLock(gSleepGateLock);
++		if (ops)
++			gSleepAccelOps = *ops;
++		else
++			bzero(&gSleepAccelOps, sizeof(gSleepAccelOps));
++		IOLockUnlock(gSleepGateLock);
++		xg_sleep_tl_add("core", ops ? "reg_accel_ops" : "unreg_accel_ops",
++		    ops ? ops->abi_ver : 0, 0, 0);
+ 		return kIOReturnSuccess;
+ 	}
+ 	/* "xgTrace" (const char *line): XeGfxAccel's state, stored with the console trace (thread context only) */
+@@ -1516,6 +1990,142 @@
+     "XeGfx M_NOWAIT reserve per size class and its misses, contigmalloc failures");
+ SYSCTL_PROC(_debug, OID_AUTO, xegfx_fd, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_fd_sysctl, "A",
+     "XeGfx node instances by state and the fd lock holder");
++extern "C" {
++int xg_sleep_count_lkpi_pci_suspend = 0;
++int xg_sleep_count_lkpi_pci_resume = 0;
++int xg_sleep_count_i915_drm_prepare = 0;
++int xg_sleep_count_i915_drm_suspend = 0;
++int xg_sleep_count_i915_drm_suspend_late = 0;
++int xg_sleep_count_i915_drm_resume_early = 0;
++int xg_sleep_count_i915_drm_resume = 0;
++int xg_sleep_count_i915_drm_complete = 0;
++int xg_sleep_count_xg_pci_set_powerstate_method = 0;
++}
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_lkpi_pci_suspend, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_lkpi_pci_suspend, 0, "system PM callback entries since boot");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_lkpi_pci_resume, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_lkpi_pci_resume, 0, "system PM callback entries since boot");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_i915_drm_prepare, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_i915_drm_prepare, 0, "system PM callback entries since boot");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_i915_drm_suspend, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_i915_drm_suspend, 0, "system PM callback entries since boot");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_i915_drm_suspend_late, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_i915_drm_suspend_late, 0, "system PM callback entries since boot");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_i915_drm_resume_early, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_i915_drm_resume_early, 0, "system PM callback entries since boot");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_i915_drm_resume, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_i915_drm_resume, 0, "system PM callback entries since boot");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_i915_drm_complete, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_i915_drm_complete, 0, "system PM callback entries since boot");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_xg_pci_set_powerstate_method, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_sleep_count_xg_pci_set_powerstate_method, 0, "system PM callback entries since boot");
++
++static int
++xegfx_sleep_mode_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
++{
++	int v = 0, err;
++	if (gSleepGateLock) {
++		IOLockLock(gSleepGateLock);
++		v = gSleepSm.mode;
++		IOLockUnlock(gSleepGateLock);
++	}
++	err = sysctl_handle_int(nullptr, &v, 0, req);
++	if (err || req->newptr == USER_ADDR_NULL)
++		return err;
++	if (v != XG_SLEEP_MODE_OFF && v != XG_SLEEP_MODE_DRAIN_ONLY && v != XG_SLEEP_MODE_I915_PM && v != XG_SLEEP_MODE_I915_PM_PERSIST)
++		return EINVAL;
++	if (gSleepGateLock) {
++		IOLockLock(gSleepGateLock);
++		xg_sleep_sm_set_mode(&gSleepSm, v);
++		IOLockUnlock(gSleepGateLock);
++		xg_sleep_tl_add("core", "mode_set", (uint64_t)v, (int64_t)gSleepSm.state, 0);
++	}
++	return 0;
++}
++SYSCTL_PROC(_debug, OID_AUTO, xegfx_sleep_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
++    xegfx_sleep_mode_sysctl, "I", "sleep mode: 0=off, 1=drain-only one-shot, 2=i915 6-stage PM one-shot, 3=i915 6-stage PM persistent (default)");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_drain_timeout_ms, CTLFLAG_RW | CTLFLAG_LOCKED,
++    &gSleepDrainTimeoutMs, 0, "drain-only bounded timeout in ms");
++SYSCTL_INT(_debug, OID_AUTO, xegfx_sleep_state, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &gSleepSm.state, 0, "sleep state machine state");
++SYSCTL_UINT(_debug, OID_AUTO, xegfx_sleep_cycle, CTLFLAG_RD | CTLFLAG_LOCKED,
++    &gSleepSm.cycle_id, 0, "system sleep cycle counter");
++
++static int
++xegfx_sleep_summary_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
++{
++	const size_t cap = 1024;
++	char *buf = (char *)IOMalloc(cap);
++	if (!buf)
++		return ENOMEM;
++	struct xg_sleep_sm sm = {};
++	int active_exec = 0, gate = 0;
++	if (gSleepGateLock) {
++		IOLockLock(gSleepGateLock);
++		sm = gSleepSm;
++		active_exec = gSleepActiveExec;
++		gate = gSleepGateClosed;
++		IOLockUnlock(gSleepGateLock);
++	}
++	struct xg_i915_pm_trace pm = gSleepLastPm;
++	int n = snprintf(buf, cap,
++	    "mode=%d state=%s(%d) cycle=%u gate=%d active_exec=%d drain_ok=%u drain_tmo=%u "
++	    "dup_ws=%u dup_res=%u late_exec=%u late_flip=%u disp_off=%u disp_wake=%u skip_pd=%d "
++	    "pre_i915=0x%llx(m=%d) post_i915=0x%llx(m=%d) id_match=%d "
++	    "last_dur_us=%u last_fences=%u last_idle=%d last_rc=%d accel_ops=%d accel_q=%u accel_busy=%u accel_rc=%d "
++	    "pm_ok=%u pm_fail=%u pm_rb=%u pm_st=%d d_pre=%d d_susp=%d d_res=%d wedged=%d "
++	    "prep=%d/%uus susp=%d/%uus slat=%d/%uus rear=%d/%uus res=%d/%uus comp=%d/%uus",
++	    sm.mode, xg_sleep_state_name(sm.state), sm.state, sm.cycle_id, gate, active_exec,
++	    sm.drain_ok_count, sm.drain_timeout_count, sm.dup_will_sleep, sm.dup_resume,
++	    sm.late_exec_blocked, sm.late_flips_canceled, sm.disp_off_cnt, sm.disp_wake_cnt, sm.skip_powerdown,
++	    (unsigned long long)gSleepPreI915, gSleepPreMinor, (unsigned long long)gSleepPostI915, gSleepPostMinor,
++	    gSleepIdentityMatch, gSleepLastDurUs, gSleepLastFences, gSleepLastIdle, gSleepLastRc,
++	    gSleepHasAccelOps, gSleepLastAccel.q_depth, gSleepLastAccel.busy, gSleepLastAccel.rc,
++	    sm.pm_ok_count, sm.pm_fail_count, sm.pm_rollback_count, pm.stage_reached,
++	    pm.dstate_pre, pm.dstate_post_susp, pm.dstate_post_res, pm.post_wedged,
++	    pm.prep_rc, pm.prep_us, pm.susp_rc, pm.susp_us, pm.slat_rc, pm.slat_us,
++	    pm.rear_rc, pm.rear_us, pm.res_rc, pm.res_us, pm.comp_rc, pm.comp_us);
++	if (n < 0) n = 0;
++	if ((size_t)n >= cap) n = (int)cap - 1;
++	int err = SYSCTL_OUT(req, buf, (size_t)n + 1);
++	IOFree(buf, cap);
++	return err;
++}
++SYSCTL_PROC(_debug, OID_AUTO, xegfx_sleep_summary, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
++    xegfx_sleep_summary_sysctl, "A", "XeGfx sleep drain-only state summary");
++
++static int
++xegfx_sleep_log_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
++{
++	const int max = 16384;
++	const size_t copy_bytes = sizeof(struct xg_sleep_tl_entry) * XG_SLEEP_TL_CAP;
++	char *buf = (char *)IOMalloc(max);
++	if (!buf)
++		return ENOMEM;
++	struct xg_sleep_tl_entry *copy = (struct xg_sleep_tl_entry *)IOMalloc(copy_bytes);
++	if (!copy) {
++		IOFree(buf, max);
++		return ENOMEM;
++	}
++	uint32_t total = 0, count = 0;
++	if (gSleepLogLock) {
++		IOInterruptState is = IOSimpleLockLockDisableInterrupt(gSleepLogLock);
++		total = gSleepTlSeq;
++		count = (total < XG_SLEEP_TL_CAP) ? total : XG_SLEEP_TL_CAP;
++		uint32_t start = total - count;
++		for (uint32_t i = 0; i < count; i++)
++			copy[i] = gSleepTl[(start + i) % XG_SLEEP_TL_CAP];
++		IOSimpleLockUnlockEnableInterrupt(gSleepLogLock, is);
++	}
++	int pos = snprintf(buf, (size_t)max, "total=%u showing=%u\n", total, count);
++	for (uint32_t i = 0; i < count && pos > 0 && pos < max - 128; i++) {
++		const struct xg_sleep_tl_entry *e = &copy[i];
++		pos += snprintf(buf + pos, (size_t)(max - pos),
++		    "#%u t=%llu.%03llu ms c=%u %s:%s a1=0x%llx a2=%lld dur=%u us\n",
++		    e->seq, e->t_us / 1000ull, e->t_us % 1000ull, e->cycle,
++		    e->layer, e->ev, (unsigned long long)e->arg1, (long long)e->arg2, e->dur_us);
++	}
++	if (pos < 0) pos = 0;
++	if (pos >= max) pos = max - 1;
++	buf[pos] = '\0';
++	IOFree(copy, copy_bytes);
++	int err = SYSCTL_OUT(req, buf, (size_t)pos + 1);
++	IOFree(buf, max);
++	return err;
++}
++SYSCTL_PROC(_debug, OID_AUTO, xegfx_sleep_log, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
++    xegfx_sleep_log_sysctl, "A", "XeGfx cross-layer sleep event timeline");
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_running, CTLFLAG_RD | CTLFLAG_LOCKED, &gRunning, 0, "stage in progress");
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_progress, CTLFLAG_RD | CTLFLAG_LOCKED, &xg_progress, 0, "last breadcrumb");
+ SYSCTL_INT(_debug, OID_AUTO, xegfx_wdog, CTLFLAG_RW | CTLFLAG_LOCKED, &gWdog, 0, "stage stall panic, seconds");
+@@ -1728,6 +2338,21 @@
+ 
+ static struct sysctl_oid *const gOids[] = {
+ 	&sysctl__debug_xegfx_stage, &sysctl__debug_xegfx_results, &sysctl__debug_xegfx_fd, &sysctl__debug_xegfx_mem, &sysctl__debug_xegfx_running,
++	&sysctl__debug_xegfx_sleep_lkpi_pci_suspend,
++	&sysctl__debug_xegfx_sleep_lkpi_pci_resume,
++	&sysctl__debug_xegfx_sleep_i915_drm_prepare,
++	&sysctl__debug_xegfx_sleep_i915_drm_suspend,
++	&sysctl__debug_xegfx_sleep_i915_drm_suspend_late,
++	&sysctl__debug_xegfx_sleep_i915_drm_resume_early,
++	&sysctl__debug_xegfx_sleep_i915_drm_resume,
++	&sysctl__debug_xegfx_sleep_i915_drm_complete,
++	&sysctl__debug_xegfx_sleep_xg_pci_set_powerstate_method,
++	&sysctl__debug_xegfx_sleep_mode,
++	&sysctl__debug_xegfx_sleep_drain_timeout_ms,
++	&sysctl__debug_xegfx_sleep_state,
++	&sysctl__debug_xegfx_sleep_cycle,
++	&sysctl__debug_xegfx_sleep_summary,
++	&sysctl__debug_xegfx_sleep_log,
+ 	&sysctl__debug_xegfx_progress, &sysctl__debug_xegfx_wdog, &sysctl__debug_xegfx_env, &sysctl__debug_xegfx_log,
+ 	&sysctl__debug_xegfx_hold,
+ 	&sysctl__debug_xegfx_trace,
+@@ -2303,10 +2928,14 @@
+ 	gStageLock = IOLockAlloc();
+ 	gLogLock = IOSimpleLockAlloc();
+ 	gSnapLock = IOLockAlloc();
++	gSleepGateLock = IOLockAlloc();
++	gSleepLogLock = IOSimpleLockAlloc();
++	xg_sleep_sm_init(&gSleepSm);
++	gSleepBootAbs = mach_absolute_time();
+ 	gWdogCall = thread_call_allocate(xg_wdog_fire, nullptr);
+ 	gHoldCall = thread_call_allocate(xg_hold_fire, nullptr);
+ 	gTraceCall = thread_call_allocate(xg_trace_fire, nullptr);
+-	if (!gStageLock || !gWdogCall || !gHoldCall || !gTraceCall || !gLogLock || !gSnapLock)
++	if (!gStageLock || !gWdogCall || !gHoldCall || !gTraceCall || !gLogLock || !gSnapLock || !gSleepGateLock || !gSleepLogLock)
+ 		return KERN_FAILURE;
+ 	/*
+ 	 * i915 stays off the display until XeGfx owns it, and gets the GuC explicitly: drm-kmod leaves enable_guc at -1 on
+@@ -2416,6 +3045,9 @@
+ 	thread_call_free(gTraceCall);
+ 	IOLockFree(gStageLock);
+ 	IOSimpleLockFree(gLogLock);
++	if (gSleepNotifier) { gSleepNotifier->remove(); gSleepNotifier = nullptr; }
+ 	IOLockFree(gSnapLock);
++	IOLockFree(gSleepGateLock);
++	IOSimpleLockFree(gSleepLogLock);
+ 	return KERN_SUCCESS;
+ }
+--- a/tools/link.sh
++++ b/tools/link.sh
+@@ -19,7 +19,7 @@
+ done
+ # firmware linked into the binary, so no daemon round trip is needed (empty table without linux-firmware)
+ FW=${XEGFX_FW:-$HOME/src/xe-src/linux-firmware}
+-FWS="mtl_guc_70.bin"
++FWS="mtl_guc_70.bin mtl_dmc.bin"
+ { printf '.section __DATA,__const\n.p2align 3\n.globl _xg_fw_embedded\n_xg_fw_embedded:\n'
+   i=0; for f in $FWS; do [ -f "$FW/$f" ] || continue
+     printf '.quad n%d, d%d, e%d - d%d\n' $i $i $i $i; i=$((i+1)); done
+@@ -38,7 +38,7 @@
+ # Blobs come from linux-firmware (LICENSE.i915, redistributable) and are not in this repo.
+ if [ -f "$FW/mtl_guc_70.bin" ]; then
+   mkdir -p "$B/Resources"
+-  cp "$FW/mtl_guc_70.bin" "$FW/LICENSE.i915" "$B/Resources/"
++  cp "$FW/mtl_guc_70.bin" "$FW/mtl_dmc.bin" "$FW/LICENSE.i915" "$B/Resources/"
+ fi
+ codesign -s - -f "$ROOT/out/XeGfx.kext" >/dev/null 2>&1 || true
+ echo "XeGfx.kext $(stat -f %z "$B/MacOS/XeGfx") B"

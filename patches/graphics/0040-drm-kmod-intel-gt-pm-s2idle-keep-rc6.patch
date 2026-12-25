@@ -1,0 +1,30 @@
+Subject: [PATCH 0040] drm-kmod (i915): skip GT RC6 disable during s2idle/S0ix suspend on non-Linux builds
+
+Mirrors the upstream Linux PM_SUSPEND_TO_IDLE fast path in intel_gt_pm_suspend()
+when CONFIG_ACPI_SLEEP is enabled on non-Linux (FreeBSD/XNU shim) builds by
+returning early if acpi_target_system_state() < ACPI_STATE_S3, keeping GT RC6
+active during S0ix sleep instead of waking GT out of RC6.
+
+Baseline & target: FreeBSD drm-kmod commit c16de0f9fa
+(drivers/gpu/drm/i915/gt/intel_gt_pm.c), compiled as the i915 core of XeGfx.
+---
+--- a/drivers/gpu/drm/i915/gt/intel_gt_pm.c
++++ b/drivers/gpu/drm/i915/gt/intel_gt_pm.c
+@@ -5,6 +5,7 @@
+ 
+ #include <linux/string_helpers.h>
+ #include <linux/suspend.h>
++#include <linux/acpi.h>
+ 
+ #include "i915_drv.h"
+ #include "i915_irq.h"
+@@ -384,6 +385,9 @@
+ #ifdef __linux__
+ 	if (pm_suspend_target() == PM_SUSPEND_TO_IDLE)
+ 		return;
++#elif IS_ENABLED(CONFIG_ACPI_SLEEP)
++	if (acpi_target_system_state() < ACPI_STATE_S3)
++		return;
+ #endif
+ 
+ 	with_intel_runtime_pm(gt->uncore->rpm, wakeref) {

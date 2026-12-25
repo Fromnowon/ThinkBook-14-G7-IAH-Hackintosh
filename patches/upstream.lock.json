@@ -234,6 +234,18 @@
         {
           "file": "patches/graphics/0037-xemtl-tiered-mem-pools-for-clients.patch",
           "status": "production"
+        },
+        {
+          "file": "patches/graphics/0038-xegfxdisplay-s0ix-power-states-and-pwrs-wake.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0039-xegfx-s0ix-pm-framework-d3hot-and-persist-mode3.patch",
+          "status": "production"
+        },
+        {
+          "file": "patches/graphics/0040-drm-kmod-intel-gt-pm-s2idle-keep-rc6.patch",
+          "status": "production"
         }
       ]
     }

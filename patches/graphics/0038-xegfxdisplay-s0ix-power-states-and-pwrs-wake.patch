@@ -1,0 +1,171 @@
+Subject: [PATCH 0038] XeGfxDisplay: register 3-state IOPM power table and handle 'pwrs' sleep/wake notifications
+
+Registers a 3-state IOPMPowerState table (Off / Doze / On) via
+registerPowerDriver() and forwards XeGfxFramebuffer::setPowerState() to
+IOFramebuffer so macOS power management drives framebuffer sleep/wake cleanly.
+Handles kIOPowerStateAttribute ('pwrs') transitions by sequencing
+kIOFBNotifyWillSleep/WillPowerOff/DidPowerOff and WillPowerOn/DidWake/DidPowerOn
+events together with sleep-blanking and restore in XeGfxBacklightHandler.
+
+Baseline & apply order: ArrowWhatever (555fbb2f3c29, kexts/XeGfxDisplay);
+apply before 0002-xegfxdisplay-b1-persist.patch and
+0034-xegfxdisplay-b1-probe-sync.patch.
+---
+--- a/src/XeGfxDisplay.cpp
++++ b/src/XeGfxDisplay.cpp
+@@ -2823,16 +2823,24 @@
+     return kIOReturnSuccess;
+ }
+ 
++static IOPMPowerState kXeFBPowerStates[3] = {
++    { kIOPMPowerStateVersion1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
++    { kIOPMPowerStateVersion1, kIOPMDeviceUsable, kIOPMDoze, kIOPMDoze, 0, 0, 0, 0, 0, 0, 0, 0 },
++    { kIOPMPowerStateVersion1, kIOPMDeviceUsable | kIOPMInitialDeviceState, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 },
++};
++
++static void xgBacklightSetSleepBlank(XeGfxBacklightHandler *bl, bool blank);
++
+ IOReturn
+ XeGfxFramebuffer::setPowerState(unsigned long ordinal, IOService *device)
+ {
+-    (void)device;
+-    if (fM3d && !fSysSlept) {
+-        fSysSlept = true;
+-        XLOG("M3d: power state %lu recorded (adapter never writes display MMIO)",
+-             ordinal);
+-    }
+-    return kIOReturnSuccess;
++    if (fM3d) {
++        XLOG("M3d: setPowerState(%lu, device=%s) -> IOFramebuffer",
++             ordinal, device ? "yes" : "null");
++    }
++    if (!device)
++        return kIOReturnSuccess;
++    return IOFramebuffer::setPowerState(ordinal, device);
+ }
+ 
+ /* ======================================================================= */
+@@ -2871,6 +2879,38 @@
+         if (value)
+             setProperty("IOFBServerReady", kOSBooleanTrue);
+         break;
++    case kIOPowerStateAttribute: {
++        bool wantOff = (value == 0);
++        if (fM3d) {
++            XLOG("M3d: setAttribute('pwrs', %lu) fSysSlept=%d",
++                 (unsigned long)value, fSysSlept ? 1 : 0);
++        }
++        if (wantOff) {
++            if (!fSysSlept) {
++                handleEvent(kIOFBNotifyWillSleep, (void *)1);
++                handleEvent(kIOFBNotifyWillPowerOff, (void *)1);
++                if (fBacklight)
++                    xgBacklightSetSleepBlank(fBacklight, true);
++                fSysSlept = true;
++                handleEvent(kIOFBNotifyDidPowerOff, (void *)1);
++                if (fM3d)
++                    XLOG("M3d: 'pwrs' off complete (backlight blanked, events sent)");
++            }
++        } else {
++            if (fSysSlept) {
++                if (fBacklight)
++                    xgBacklightSetSleepBlank(fBacklight, false);
++                handleEvent(kIOFBNotifyWillPowerOn, (void *)1);
++                IOReturn wr = handleEvent(kIOFBNotifyDidWake, (void *)1);
++                handleEvent(kIOFBNotifyDidPowerOn, (void *)1);
++                fSysSlept = false;
++                if (fM3d)
++                    XLOG("M3d: 'pwrs' wake complete (state=%lu, didWake=0x%x)",
++                         (unsigned long)value, wr);
++            }
++        }
++        return kIOReturnSuccess;
++    }
+     default:
+         return IOFramebuffer::setAttribute(attribute, value);
+     }
+@@ -2953,10 +2993,17 @@
+     void *fCtx = nullptr;
+     thread_call_t fApply = nullptr;
+     volatile SInt32 fPending = -1;
++    volatile bool fBlanked = false;
+     SInt32 fLevel = 100;
+     static void applyFire(thread_call_param_t me, thread_call_param_t);
+ public:
+     static XeGfxBacklightHandler *with(XeGfxKmsBacklightFn fn, void *ctx, uint32_t level);
++    void setSleepBlank(bool blank) {
++        if (fBlanked == blank) return;
++        fBlanked = blank;
++        fPending = blank ? -2 : -3;
++        thread_call_enter(fApply);
++    }
+     bool setDisplay(IODisplay *display) APPLE_KEXT_OVERRIDE;
+     bool doIntegerSet(OSDictionary *params, const OSSymbol *paramName, UInt32 value) APPLE_KEXT_OVERRIDE;
+     bool doDataSet(const OSSymbol *, OSData *) APPLE_KEXT_OVERRIDE { return false; }
+@@ -3013,7 +3060,13 @@
+ XeGfxBacklightHandler::doIntegerSet(OSDictionary *, const OSSymbol *paramName, UInt32 value)
+ {
+     if (paramName != gIODisplayBrightnessKey && paramName != gIODisplayLinearBrightnessKey) return false;
+-    fPending = value > 100 ? 100 : (SInt32)value;
++    SInt32 clamped = value > 100 ? 100 : (SInt32)value;
++    if (fBlanked) {
++        if (clamped >= kXeGfxMinBacklight)
++            fLevel = clamped;
++        return true;
++    }
++    fPending = clamped;
+     thread_call_enter(fApply);
+     return true;
+ }
+@@ -3024,12 +3077,31 @@
+     XeGfxBacklightHandler *me = (XeGfxBacklightHandler *)p;
+     SInt32 v;
+     do { v = me->fPending; } while (!OSCompareAndSwap((UInt32)v, (UInt32)-1, (volatile UInt32 *)&me->fPending));
+-    if (v < 0) return;
+-    int32_t percent = v < kXeGfxMinBacklight ? kXeGfxMinBacklight : v;
++    if (v == -1) return;
++    int32_t percent;
++    bool updateLevel = false;
++    if (v == -2) {
++        percent = 0;
++    } else if (v == -3) {
++        percent = me->fLevel < kXeGfxMinBacklight ? kXeGfxMinBacklight : me->fLevel;
++    } else if (v >= 0) {
++        if (me->fBlanked) return;
++        percent = v < kXeGfxMinBacklight ? kXeGfxMinBacklight : v;
++        updateLevel = true;
++    } else {
++        return;
++    }
+     uint32_t now = 0;
+     uint32_t rc = me->fFn(me->fCtx, percent, &now);
+-    if (rc == XEGFX_OK) me->fLevel = v;
+-    else XLOG("B1: setting %d%% failed (0x%x)", (int)percent, rc);
++    if (rc == XEGFX_OK && updateLevel && v >= kXeGfxMinBacklight) me->fLevel = v;
++    else if (rc != XEGFX_OK) XLOG("B1: setting %d%% failed (0x%x)", (int)percent, rc);
++}
++
++static void
++xgBacklightSetSleepBlank(XeGfxBacklightHandler *bl, bool blank)
++{
++    if (bl)
++        bl->setSleepBlank(blank);
+ }
+ 
+ /* B1: before IOFramebuffer::start(), because IOFramebuffer::open looks for "backlight" (gIOFBHaveBacklight) */
+@@ -3520,6 +3592,7 @@
+     if (!IOFramebuffer::start(provider))
+         return false;
+     fFbStarted = true;
++    registerPowerDriver(this, kXeFBPowerStates, 3);
+     setProperty("XeGfxFbRegistered", kOSBooleanTrue);
+ 
+     /* ---- AGDC / IOAccelDisplayPipe pairing -------------------------- */
+@@ -3836,6 +3909,7 @@
+         return false;
+     XLOG("S3: IOFramebuffer::start END");
+     fFbStarted = true;
++    registerPowerDriver(this, kXeFBPowerStates, 3);
+     setProperty("XeGfxDisplayVersion",
+                 fM3d ? "0.5-m3d" : "0.5-s3");
+ 
